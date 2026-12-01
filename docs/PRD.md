@@ -6,7 +6,7 @@
 
 > **Project Status**: Notes Sync (v1.5)
 > **Architecture**: Toggl-Master / Dual-Write / State-Driven / Service-Oriented
-> **Last Updated**: 2026-01-05
+> **Last Updated**: 2026-12-01
 
 ## 1. 项目概述 (Overview)
 
@@ -54,6 +54,14 @@ FIELD_MAP 定义在
 
 #### 4.1.3 Steps 数据单增, 不回撤
 
+目标端当前步数是保留旧值的依据。来源缺失或降低时不得回撤, 结构化字段与生成摘要使用同一最终值。同步、创建和历史维护入口均遵守; `--apply` 只确认执行, 不代表可解除保护。
+
+#### 4.1.4 来源范围与完整性
+
+`EARLIEST_SYNC_DATE` 由使用者确认, 同时约束来源历史起点和允许同步的最早日期。前提是没有更早开始、延伸到此后的条目; 改变该起点须重新确认此前提。来源负责完整取数, 无法证明完整时拒绝替换已有日记。仅将完成条目纳入统计, 运行中的计时在完成后的下一轮同步。
+
+日记身份是目标端和业务日期。创建只补缺失, 窗口外日期不得写入, 错误或未解析身份不能当作“日记不存在”。
+
 ### 4.2 文档模板
 
 - Notion: `docs/references/eg_notion.md`
@@ -67,4 +75,4 @@ FIELD_MAP 定义在
 
 ### 归档保护 (Archive Protection)
 
-当 Notion 或 Obsidian 中的日记被标记为 `status: archived` 时，同步程序会自动跳过该日期，**绝对不会覆盖**已归档的内容。
+本应用在提交前确认 Notion 或 Obsidian 日记为 `status: archived` 时跳过该日期。所有应用写入入口均受此保护, 调用方和历史脚本不得隐含解除归档。目标状态由使用者确认, 来源默认值不得重开归档。外部用户或编辑器在检查与提交之间的并发操作不具备跨客户端原子保证, 具体能力及使用边界见[当前架构](ARCHITECTURE.md#不变量的责任与边界)。

@@ -12,7 +12,7 @@ from pathlib import Path
 class ObsidianPathResolver:
     """Resolves file paths for Obsidian diary entries."""
 
-    def __init__(self, vault_path: str):
+    def __init__(self, vault_path: str | Path):
         self.vault_path = Path(vault_path)
 
     def get_diary_path(self, diary_date: date) -> Path:

@@ -6,6 +6,9 @@ from notes_sync.models.models import Diary
 
 
 class VisualEnricher(DiaryEnricher):
+    def __init__(self, base_url: str | None = None):
+        self.base_url = base_url
+
     def enrich(self, base_mapping: dict[date, Diary], start: date, end: date):
         """
         根据日期生成对应的图标 URL
@@ -14,4 +17,5 @@ class VisualEnricher(DiaryEnricher):
         """
         for d, diary in base_mapping.items():
             day = d.day
-            diary.report.icon = f"{get_settings().DATE_ICON_BASE_URL}date_{day:02d}.png"
+            base_url = self.base_url if self.base_url is not None else get_settings().DATE_ICON_BASE_URL
+            diary.report.icon = f"{base_url}date_{day:02d}.png"

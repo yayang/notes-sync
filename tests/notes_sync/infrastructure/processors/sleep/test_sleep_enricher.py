@@ -153,3 +153,35 @@ def test_sleep_enricher_no_data():
     assert today_diary.report.sleep.wake_time is None
     assert today_diary.report.sleep.wake_status == "bad_sleep"
     assert today_diary.report.sleep.linger_time is None
+
+
+def test_hydrated_previous_day_avoids_another_source_scan():
+    from datetime import timedelta
+    today = date(2026, 1, 2)
+    previous = today - timedelta(days=1)
+    source, transformer = MagicMock(), MagicMock()
+    mapping = {previous: Diary(date=datetime(2026, 1, 1)), today: Diary(date=datetime(2026, 1, 2))}
+    SleepEnricher(source, transformer).enrich(mapping, today, today)
+    source.fetch_raw_data.assert_not_called()
+
+
+def test_supplement_keeps_the_current_day_cross_midnight_slice():
+    from notes_sync.infrastructure.processors.statistics.enricher import StatisticsEnricher
+    from notes_sync.infrastructure.sources.toggl.source_trans import TogglSourceTransformer
+    today = date(2026, 1, 2)
+    yesterday = date(2026, 1, 1)
+    source = MagicMock()
+    source.fetch_raw_data.return_value = [{
+        "start": local_dt(2026, 1, 1, 23, 0).isoformat(),
+        "stop": local_dt(2026, 1, 2, 7, 0).isoformat(),
+        "project_name": "💤 Sleep", "duration": 28800,
+    }]
+    diary = Diary(date=datetime(2026, 1, 2), time_entries=[TimeEntry(
+        start=local_dt(2026, 1, 2, 8, 0), end=local_dt(2026, 1, 2, 8, 15), content="Get up"
+    )])
+    mapping = {today: diary}
+    SleepEnricher(source, TogglSourceTransformer()).enrich(mapping, today, today)
+    StatisticsEnricher().enrich(mapping, today, today)
+    assert diary.report.sleep.linger_time == "60"
+    assert diary.report.time["Sleep"].total_seconds == 7*3600
+    assert len(diary.time_entries) == 2

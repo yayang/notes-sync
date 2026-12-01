@@ -1,7 +1,7 @@
 import logging
 from datetime import date
 
-from notes_sync.config.settings import get_settings
+from notes_sync.config.settings import GlobalSettings, get_settings
 from notes_sync.core.protocols import DiaryEnricher
 from notes_sync.infrastructure.sources.weather.source import OpenMeteoSource
 from notes_sync.infrastructure.sources.weather.trans import OpenMeteoTransformer
@@ -11,12 +11,13 @@ logger = logging.getLogger(__name__)
 
 
 class WeatherEnricher(DiaryEnricher):
-    def __init__(self):
-        settings = get_settings()
+    def __init__(self, settings: GlobalSettings | None = None):
+        settings = settings or get_settings()
         self.source = OpenMeteoSource(
             settings.LATITUDE,
             settings.LONGITUDE,
             settings.CACHE_DIR,
+            retry=settings.retry,
         )
         self.trans = OpenMeteoTransformer()
 

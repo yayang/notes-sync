@@ -13,7 +13,11 @@ class NotionDiaryTrans(DiarySinkTransformer[dict[str, Any]]):
     def transform(self, diary: Diary, sync_decision: SyncDecision) -> dict[str, Any]:
         """Build Notion properties dict from Diary, using embedded context."""
 
-        props = KVProxy({}, sync_decision.skip_fields)
+        skipped = {
+            DiaryKey.STEPS if field == "steps" else field
+            for field in sync_decision.skip_fields
+        }
+        props = KVProxy({}, skipped)
         report = diary.report
 
         # 1. Time Categories

@@ -9,11 +9,8 @@
 		<key>PYTHONPATH</key>
 		<string>{{PROJECT_ROOT}}/src</string>
 	</dict>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>Label</key>
 	<string>com.notes-sync.create-diary</string>
 	<key>ProgramArguments</key>
@@ -36,8 +33,6 @@
 		<key>Minute</key>
 		<integer>5</integer>
 	</dict>
-	<key>ThrottleInterval</key>
-	<integer>60</integer>
 	<key>WorkingDirectory</key>
 	<string>{{PROJECT_ROOT}}</string>
 </dict>

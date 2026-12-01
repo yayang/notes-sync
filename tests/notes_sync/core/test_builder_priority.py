@@ -47,9 +47,7 @@ def test_enricher_priority_sorting():
     assert summary_idx != -1
     assert stats_idx < summary_idx
 
-    # Check stable sort
-    # StepsEnricher is defined BEFORE SleepEnricher in builder.py LIST, and both have DEFAULT priority.
-    # So Steps MUST appear BEFORE Sleep in the final list.
+    # Carry-in sleep fragments must be merged before statistics and summary.
     steps_enricher = next(
         e for e in enrichers if e.__class__.__name__ == "StepsEnricher"
     )
@@ -60,7 +58,7 @@ def test_enricher_priority_sorting():
     steps_idx = enrichers.index(steps_enricher)
     sleep_idx = enrichers.index(sleep_enricher)
 
-    assert steps_idx < sleep_idx
+    assert sleep_idx < stats_idx < steps_idx < summary_idx
 
     # Explicitly check values
     stats_enricher = next(e for e in enrichers if isinstance(e, StatisticsEnricher))

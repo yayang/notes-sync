@@ -5,6 +5,21 @@ from logging.handlers import RotatingFileHandler
 from typing import TextIO
 
 from notes_sync.config.settings import LogConfig
+from notes_sync.core.locking import target_lock
+
+
+class ProcessSafeRotatingFileHandler(RotatingFileHandler):
+    """Serialize rotation and reopen the current file after another process rotates."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            with target_lock(f"log:{Path(self.baseFilename).resolve()}"):
+                if self.stream is not None:
+                    self.stream.close()
+                    self.stream = None
+                super().emit(record)
+        except Exception:
+            self.handleError(record)
 
 
 def setup_logging(config: LogConfig):
@@ -20,7 +35,7 @@ def setup_logging(config: LogConfig):
 
     # 2. File Handler (Rotating)
     Path(config.file_path).parent.mkdir(parents=True, exist_ok=True)
-    file_handler = RotatingFileHandler(
+    file_handler = ProcessSafeRotatingFileHandler(
         config.file_path,
         maxBytes=config.max_bytes,
         backupCount=config.backup_count,

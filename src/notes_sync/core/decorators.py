@@ -2,7 +2,10 @@ import logging
 import time
 from functools import wraps
 
-from notes_sync.config.settings import get_settings
+import httpx
+import requests
+
+from notes_sync.config.settings import RetryConfig
 
 logger = logging.getLogger(__name__)
 
@@ -13,19 +16,39 @@ def retry_on_exception(func):
         limit = getattr(self, "limit", None)
         delay = getattr(self, "delay", None)
 
+        defaults = RetryConfig()
         if limit is None:
-            limit = get_settings().retry.limit
+            limit = defaults.limit
         if delay is None:
-            delay = get_settings().retry.delay
+            delay = defaults.delay
 
         for i in range(limit + 1):
             try:
                 return func(self, *args, **kwargs)
             except Exception as e:
-                if i >= limit:
-                    raise e
+                transient = isinstance(
+                    e,
+                    (requests.ConnectionError, requests.Timeout, httpx.TransportError),
+                )
+                if isinstance(e, requests.exceptions.SSLError):
+                    transient = False
+                response = getattr(e, "response", None)
+                status = getattr(response, "status_code", None)
+                if status is not None:
+                    transient = status in (429, 500, 502, 503, 504, 529)
+                if not transient or i >= limit:
+                    raise
                 logger.warning(f"Retrying {i + 1}...")
-                time.sleep(delay)
+                retry_after = response.headers.get("Retry-After") if response is not None else None
+                wait = float(delay)
+                if retry_after is not None:
+                    try:
+                        wait = max(wait, float(retry_after))
+                    except ValueError:
+                        raise RuntimeError("Invalid Retry-After; request deferred") from e
+                    if not 0 <= wait <= 60:
+                        raise RuntimeError("Retry-After exceeds this run's wait budget") from e
+                time.sleep(wait)
 
     return wrapper
 

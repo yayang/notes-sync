@@ -20,11 +20,14 @@ class StatisticsEnricher(DiaryEnricher):
     def __get_time_boundaries(
         self, cur_date: date, diary: Diary
     ) -> tuple[datetime, datetime]:
-        day_start, now = diary.date.astimezone(), datetime.now().astimezone()
+        day_start = datetime.combine(cur_date, datetime.min.time()).astimezone()
+        now = datetime.now().astimezone()
         if cur_date == now.date():
             day_end = now
         elif cur_date < now.date():
-            day_end = day_start + timedelta(days=1)
+            day_end = datetime.combine(
+                cur_date + timedelta(days=1), datetime.min.time()
+            ).astimezone()
         else:
             day_end = day_start
         return day_start, day_end
@@ -33,18 +36,26 @@ class StatisticsEnricher(DiaryEnricher):
         day_start, day_end = self.__get_time_boundaries(cur_date, diary)
 
         report = diary.report.time
-        total_day_seconds = (day_end - day_start).total_seconds()
-        recorded_seconds = 0.0
+        report.clear()
+        intervals = []
 
         for entry in diary.time_entries:
             duration = self.__get_entry_duration(entry)
-            recorded_seconds += duration
+            start = max(entry.start.timestamp(), day_start.timestamp())
+            stop = min(entry.end.timestamp(), day_end.timestamp())
+            if stop > start:
+                intervals.append((start, stop))
 
             cate_key = self.__categorize_entry(entry)
             self.__accumulate_usage(report, cate_key, duration, entry.sub_category)
 
         # 未记录时间
-        unrecorded = max(total_day_seconds - recorded_seconds, 0)
+        cursor = day_start.timestamp()
+        unrecorded = 0.0
+        for start, stop in sorted(intervals):
+            unrecorded += max(start - cursor, 0)
+            cursor = max(cursor, stop)
+        unrecorded += max(day_end.timestamp() - cursor, 0)
         if unrecorded > 0:
             self.__accumulate_usage(report, CategoryKey.UNRECORDED, unrecorded, None)
 
@@ -62,7 +73,10 @@ class StatisticsEnricher(DiaryEnricher):
             )
 
     def __get_entry_duration(self, entry: TimeEntry) -> float:
-        duration = entry.duration or (entry.end - entry.start).total_seconds()
+        duration = (
+            float(entry.duration) if entry.duration is not None
+            else entry.end.timestamp() - entry.start.timestamp()
+        )
         return max(duration, 0)
 
     def __categorize_entry(self, entry: TimeEntry) -> str:

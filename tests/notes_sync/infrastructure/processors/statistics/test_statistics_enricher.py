@@ -128,3 +128,35 @@ def test_statistics_enricher_gap_today():
 
     # Allow 60 seconds tolerance (1 minute)
     assert abs(actual_unrecorded_seconds - expected_gap_seconds) <= 60
+
+
+def test_unrecorded_uses_interval_union_and_is_idempotent():
+    day = date(2026, 1, 1)
+    diary = Diary(date=local_dt(2026, 1, 1, 0, 0), time_entries=[
+        TimeEntry(start=local_dt(2026, 1, 1, 10, 0), end=local_dt(2026, 1, 1, 12, 0)),
+        TimeEntry(start=local_dt(2026, 1, 1, 11, 0), end=local_dt(2026, 1, 1, 13, 0)),
+    ])
+    enricher = StatisticsEnricher()
+    for _ in range(2):
+        enricher.enrich({day: diary}, day, day)
+        assert diary.report.time["Unrecorded"].total_seconds == 21*3600
+        assert diary.report.time["Others"].total_seconds == 4*3600
+
+
+def test_dst_days_use_actual_local_midnights():
+    import os
+    import time
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time.tzset()
+    try:
+        for day, hours in [(date(2026, 3, 8), 23), (date(2026, 11, 1), 25)]:
+            diary = Diary(date=datetime.combine(day, datetime.min.time()))
+            StatisticsEnricher().enrich({day: diary}, day, day)
+            assert diary.report.time["Unrecorded"].total_seconds == hours*3600
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()

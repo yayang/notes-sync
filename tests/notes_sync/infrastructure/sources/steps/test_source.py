@@ -28,3 +28,9 @@ def test_steps_source_file_not_found(tmp_path):
     source = StepsSource(tmp_path / "non_existent.json")
     raw_data = source.fetch_raw_data(datetime.now(), datetime.now())
     assert raw_data == []
+
+
+def test_optional_steps_source_is_absent_without_configuration():
+    from notes_sync.config.settings import RetryConfig
+    source = StepsSource(None, retry=RetryConfig(limit=0))
+    assert source.fetch_raw_data(datetime.now(), datetime.now()) == []

@@ -1,12 +1,15 @@
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from notes_sync.core.protocols import DiaryEnricher, DiarySource, DiarySourceTransformer
+from notes_sync.core.protocols import (
+    DiaryEnricher, DiarySource, DiarySourceTransformer, EnricherPriority,
+)
 from notes_sync.infrastructure.processors.sleep.config import SleepConfig
 from notes_sync.models.models import Diary, SleepStatus, TimeEntry
 
 
 class SleepEnricher(DiaryEnricher):
+    priority = EnricherPriority.HIGH
     def __init__(
         self,
         source: DiarySource,
@@ -65,9 +68,19 @@ class SleepEnricher(DiaryEnricher):
         self, mapping: dict[date, Diary], start: date
     ) -> Optional[Diary]:
         prev_date = start - timedelta(days=1)
+        if prev_date in mapping:
+            return mapping[prev_date]
 
         raw = self.source.fetch_raw_data(prev_date, prev_date)
         internal = self.trans.to_internal_model(raw)
+        for day, incoming in internal.items():
+            if day < start or day not in mapping:
+                continue
+            diary = mapping[day]
+            for entry in incoming.time_entries:
+                if entry not in diary.time_entries:
+                    diary.time_entries.append(entry)
+            diary.time_entries.sort(key=lambda entry: entry.start)
         return internal.get(prev_date)
 
     def __to_datetime(self, dt_obj: datetime | date) -> datetime:

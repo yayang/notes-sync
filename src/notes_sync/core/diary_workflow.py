@@ -2,7 +2,7 @@ import logging
 from datetime import date, datetime, timedelta
 from time import sleep
 
-from notes_sync.config.settings import get_settings
+from notes_sync.config.settings import GlobalSettings, get_settings
 from notes_sync.core.builder import SinkProvider, SourceProvider
 from notes_sync.core.protocols import (
     SINK_RETRY_DELAY_SECONDS,
@@ -23,19 +23,27 @@ class SyncDiaryWorkflow:
         enrichers: list[DiaryEnricher],
         sync_guard: DiarySyncGuard,
         sink_providers: list[SinkProvider],
+        *,
+        settings: GlobalSettings | None = None,
     ):
         self.source = source_provider.source
         self.s_trans = source_provider.s_trans
         self.sync_guard = sync_guard
         self.enrichers = enrichers
         self.sink_providers = sink_providers
+        self.settings = settings
 
     def run(self, days: int):
         # 1. Date Slicing
         start_date = date.today() - timedelta(days=days)
-        earliest_date = date.fromisoformat(get_settings().EARLIEST_SYNC_DATE)
+        if days < 0:
+            raise ValueError("Lookback days must not be negative")
+        earliest_date = date.fromisoformat((self.settings or get_settings()).EARLIEST_SYNC_DATE)
         start_date = max(start_date, earliest_date)
         end_date = date.today()
+        if start_date > end_date:
+            logger.info("No dates are eligible for synchronization")
+            return
 
         logger.info(f"--- Starting Sync for {start_date} to {end_date} ---")
 
@@ -45,19 +53,22 @@ class SyncDiaryWorkflow:
     def _execute_sync_cycle(self, start: date, end: date):
         try:
             # Step 1: Fetch Raw Data
-            raw_data = self.source.fetch_raw_data(start, end)
+            context_start = start - timedelta(days=1)
+            raw_data = self.source.fetch_raw_data(context_start, end)
             # Step 2: Source -> Internal Model
             base_mapping = self.s_trans.to_internal_model(raw_data)
 
             # Hydrate missing dates for the full range
-            self._hydrate_missing_dates(base_mapping, start, end)
+            base_mapping = {day: diary for day, diary in base_mapping.items() if context_start <= day <= end}
+            self._hydrate_missing_dates(base_mapping, context_start, end)
 
             # Step 3: Enrich
             for enricher in self.enrichers:
                 enricher.enrich(base_mapping, start, end)
 
             # Step 4 & 5: Process Sinks (Strategy + Transform + Sink)
-            self._process_sink_providers(base_mapping, start, end)
+            write_mapping = {day: diary for day, diary in base_mapping.items() if start <= day <= end}
+            self._process_sink_providers(write_mapping, start, end)
 
         except Exception as e:
             logger.critical(f"[FatalError] Cycle failed for {start}: {e}")
@@ -94,7 +105,12 @@ class SyncDiaryWorkflow:
                 continue
 
             for day, diary in base_mapping.items():
+                if not start <= day <= end:
+                    raise ValueError("Attempted to write outside the sync window")
                 context = contexts.get(day) or DiarySyncContext()
+                if context.error:
+                    failures.append(f"{chnl.name}/{day}: {context.error}")
+                    continue
                 try:
                     self.__sync_diary(chnl, day, diary, context)
                 except Exception as e:
@@ -121,6 +137,8 @@ class SyncDiaryWorkflow:
     def __write_diary(
         self, provider: SinkProvider, day: date, diary: Diary, context: DiarySyncContext
     ) -> None:
+        if context.error:
+            raise ValueError(context.error)
         diary.sync_contexts[provider.name] = context
         decision = self.sync_guard.evaluate(diary, context)
         if decision.action == SyncAction.SKIP:

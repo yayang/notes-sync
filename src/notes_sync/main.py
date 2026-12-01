@@ -18,17 +18,18 @@ logger = logging.getLogger("notes_sync")
 
 def run_sync_task(settings):
     """执行一次完整的同步任务"""
-    source_provider = get_source_provider(SourceName.TOGGL)
+    source_provider = get_source_provider(SourceName.TOGGL, settings)
 
-    enrichers = get_enrichers(source_provider)
+    enrichers = get_enrichers(source_provider, settings)
 
-    sink_providers = get_sink_providers([SinkName.NOTION, SinkName.OBSIDIAN])
+    sink_providers = get_sink_providers([SinkName.NOTION, SinkName.OBSIDIAN], settings)
 
     workflow = SyncDiaryWorkflow(
         source_provider,
         enrichers,
         DefaultDiarySyncGuard(),
         sink_providers,
+        settings=settings,
     )
     workflow.run(days=settings.LOOKBACK_WINDOW_DAYS)
 
@@ -49,7 +50,7 @@ def create_diary(settings=None, diary_date: date | None = None):
 
     setup_logging(settings.log)
     workflow = CreateDiaryWorkflow(
-        get_sink_providers([SinkName.NOTION, SinkName.OBSIDIAN])
+        get_sink_providers([SinkName.NOTION, SinkName.OBSIDIAN], settings)
     )
     workflow.run(diary_date or date.today())
 

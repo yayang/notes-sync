@@ -2,14 +2,25 @@
 
 ## 当前同步流程
 
-日记创建和同步是两条入口。创建任务只补当天缺失的日记。同步任务按配置回看日期范围，默认部署模板在整点触发，手动入口执行同一流程。[创建流程](../src/notes_sync/core/create_diary_workflow.py) · [同步入口](../src/notes_sync/main.py) · [调度模板](../deploy/macos/com.notes-sync.hourly.plist)
+有效配置在 CLI 合并一次, 随 main/Builder 传到来源、加工器和目标端, 优先级为 JSON > 环境变量/.env > 默认值。`run` 同步窗口内日记, `create-diary` 只创建缺失日记, 两个历史补步入口遵守同一写入契约。
 
-1. **读取来源。** 从 Toggl 抓取时间记录，转换为按日期分组的 `Diary`，为没有记录的日期补空对象。取数失败沿现有异常路径终止整轮，不把错误响应当成空数据。
-2. **计算日记数据。** Enricher 补充睡眠、天气、步数和统计等信息。睡眠计算会额外读取窗口前一天的 Toggl 记录，失败也会在目标端写入前终止。
-3. **逐端决定是否写入。** 分别读取 Notion 和 Obsidian 的日记状态，Guard 决定创建、更新或跳过。已归档日记跳过。如果来源当天返回零条时间记录、目标端已有条目，跳过该端当天的写入，同时保留由时间条目生成的统计。
-4. **逐日写入并汇总失败。** Sink Transformer 生成目标端格式，再由 Sink 写入。适配器标记可安全重发的失败，流程等待 5 秒后仅重试该项一次。最终失败仍继续处理其他日期和目标端，结束时汇总失败并以非零状态退出。
+1. **完整读取来源。** `EARLIEST_SYNC_DATE` 同时是用户确认的来源历史起点: 不存在更早开始、延伸进同步范围的记录。Toggl Reports 按本人、所有可访问 workspace、每窗不超过 365 天及官方游标读取; 以首次 `/me` 响应的服务端 HTTP Date 建立水位, 完成后核查扫描期间的来源变更; 缺失或非法服务端时间也拒绝覆盖。读取失败、游标异常、来源变更或超过单轮 20 页预算, 均拒绝用部分结果覆盖。普通 Timer API 有历史下界, 不用于历史全量读取。
+2. **统一时间区间。** 只统计已完成条目, 正时长且无 stop 时推导结束点; 运行中条目等待完成后同步。按每个本地日界拆分, 去除零长切片。取前一日作睡眠上下文, 睡眠先合并跨夜切片, 再统计区间并集的空白时间。
+3. **限定写入范围。** 上下文可超出目标窗口, 最终日记集合只允许 `[start,end]`, 且不得早于最早同步日期。上下文读取失败有明确错误状态, 本地单日坏文件只阻止该日, 其他日期继续, 末尾汇总失败并非零退出。
+4. **在目标端提交保护。** Guard 是提前跳过优化。两端 Sink 在按业务日期取得本应用跨进程锁后重读当前状态, 再决定最终动作; 历史脚本复用 Sink。归档不改、步数不回退、CREATE 已存在则跳过、UPDATE 缺失则报告失败。更新不以来源的 `current` 覆写目标状态, 步数摘要使用最终接受值。
+5. **可观察地保存结果。** Obsidian 严格解析 YAML 和实际标题, 保留手工记录; 用同目录暂存、fsync 和原子替换, 创建以 no-clobber 发布。Notion 以 Date 为身份, 完整读取分页, 歧义时不写。Notion 结果未知的写入保留持久待核对记录, 后续同日写入不得自动重发。
 
-[同步流程](../src/notes_sync/core/diary_workflow.py) · [Toggl 取数](../src/notes_sync/infrastructure/sources/toggl/source.py) · [睡眠计算](../src/notes_sync/infrastructure/processors/sleep/enricher.py) · [写入 Guard](../src/notes_sync/core/guard.py) · [退出状态](../src/notes_sync/cli.py)
+### 不变量的责任与边界
+
+- **归档、步数及缺失创建:** [PRD](PRD.md) 是业务契约正文, `core/write_policy.py` 是共同判定, 两个 Sink 是各自提交责任方。手动同步、调度、创建、重试和历史补写都不能隐含解除保护。
+- **预览:** `DRY_RUN=true` 不修改 Vault、Notion 或 Toggl 业务缓存。可读取服务并写运行日志/协调锁; Notion 查询本身使用 POST, 不属于页面写入。历史脚本默认预览, `--apply` 仍不允许降步数或改归档。
+- **本地协调:** 同一用户默认使用稳定的平台用户目录 `notes-sync/locks`, 不随 TMPDIR 改变; `NOTES_SYNC_LOCK_DIR` 可显式覆盖, 同一部署的入口必须共用它。锁按目标+日期划分, 等待最多 30 秒。锁文件保留 inode, 不在释放后删除。
+- **外部并发:** 锁只协调本应用使用同一状态目录的进程。Notion API 没有本应用可用的条件写入/CAS, 无法原子阻止外部用户在重查与 PATCH 间修改。Obsidian 提交前核对原字节, 但非协作编辑与替换间仍有 TOCTOU。需独占的维护阶段应暂停会干扰目标的外部编辑; 不将这些检查宣传为跨客户端事务。
+- **未知结果:** 状态保存在稳定用户目录下的 pending 记录, 只包含目标标识和请求追踪资料, 不保存 token。不能仅因查询为空或经过一段时间就认为旧请求不会迟到。恢复见 [Notion 未知结果处置](RUNBOOK-notion-unknown-write.md)。
+
+### 验收入口
+
+`make check` 同时检查类型和测试。CLI 回归使用真实 Builder、加工、Guard、Transformer、Sink, 仅替换 HTTP 传输和 Vault 路径; 历史脚本从 main/--apply 验证。验收覆盖归档、步数、重复创建、跨日/时区、截断/变更、配置优先级、预览、错误隔离和文件提交失败。测试使用合成配置, 不依赖操作者 .env 或真实凭据。
 
 ## 为什么调整写入和重试
 
@@ -29,7 +40,7 @@
 
 Notion 适配器在发送前对富文本无损分片，单段最多 2000 字符，每个字段最多 100 段。收到 429 后，等待期间暂停该端后续写入，其他目标端照常处理。[Notion 请求限制](https://developers.notion.com/reference/request-limits) · [Notion 写入](../src/notes_sync/infrastructure/sink/notion/sink.py)
 
-重试状态只在本轮内有效。如果后续需要跨进程补跑，再持久化失败项，并在补跑前重读目标状态和数据。[流程回归测试](../tests/notes_sync/core/test_diary_workflow.py) · [读取重试](../src/notes_sync/core/decorators.py)
+普通可安全重试状态只在本轮有效; 结果未知的 Notion 写入另持久化待核对标记, 跨运行阻止同日后续写入。不能把普通读取重试等同于重放未知结果的写入。[流程回归测试](../tests/notes_sync/core/test_diary_workflow.py) · [读取重试](../src/notes_sync/core/decorators.py)
 
 ## 历史设计草案
 

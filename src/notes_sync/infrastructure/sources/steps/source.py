@@ -2,11 +2,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from notes_sync.config.settings import RetryConfig
 from notes_sync.core.protocols import DiarySource
 
 
 class StepsSource(DiarySource):
-    def __init__(self, steps_file: Path):
+    def __init__(self, steps_file: Path | None, *, retry: RetryConfig | None = None):
+        super().__init__(retry=retry)
         self.steps_file = steps_file
 
     def _do_fetch(self, start_date: date, end_date: date) -> list[Any]:
@@ -21,7 +23,7 @@ class StepsSource(DiarySource):
         2026-01-04,363
         2026-01-05,4098
         """
-        if not self.steps_file.exists():
+        if self.steps_file is None or not self.steps_file.exists():
             return []
 
         try:

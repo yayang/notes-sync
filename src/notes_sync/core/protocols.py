@@ -3,7 +3,7 @@ from datetime import date
 from enum import IntEnum
 from typing import Any, Generic, TypeVar
 
-from notes_sync.config.settings import get_settings
+from notes_sync.config.settings import RetryConfig
 from notes_sync.core.decorators import retry_on_exception
 from notes_sync.models.models import Diary, DiarySyncContext, WeatherReport
 from notes_sync.models.schema import SyncDecision
@@ -18,9 +18,10 @@ class RetryableSinkError(RuntimeError):
 
 
 class DiarySource(ABC):
-    def __init__(self):
-        self.limit = get_settings().retry.limit
-        self.delay = get_settings().retry.delay
+    def __init__(self, retry: RetryConfig | None = None):
+        policy = retry or RetryConfig()
+        self.limit = policy.limit
+        self.delay = policy.delay
 
     @abstractmethod
     def _do_fetch(self, start_date: date, end_date: date) -> list[Any]:

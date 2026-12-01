@@ -84,3 +84,18 @@ NOTION_URL_LIMIT = 2000
 
 https://community.toggl.com/t/api-rate-limit-reset/2310
 TOGGL_RATE_LIMIT_PER_HOUR = 30
+
+
+## 数据保护与恢复
+
+`EARLIEST_SYNC_DATE` 是已确认的 Toggl 来源历史起点及最早同步日期。Reports API 每次最多一年, 本应用按日期窗和游标读取, 单轮最多 20 页, 用服务端 HTTP Date 水位核查扫描变更; 过大历史或扫描期间变更会明确失败, 保留目标。历史起点前不应存在延伸到此后的记录。若需要更早历史, 先确认并调整该配置, 再进行隔离验证。
+
+`DRY_RUN=true` 预览两条 CLI 命令, 允许查询和运行日志, 不写目标或业务缓存。两个补步脚本默认预览, `--apply` 也不解除归档和步数保护。
+
+状态锁默认位于 macOS `~/Library/Application Support/notes-sync/locks/` (Linux 使用用户 state 目录), 与 TMPDIR 无关。若显式设置 `NOTES_SYNC_LOCK_DIR`, 所有入口须使用相同路径。
+
+Notion 未知写入结果的标记不能按等待时间自动清除, 见[处置手册](RUNBOOK-notion-unknown-write.md)。本地日记为符号链接时拒绝替换, 需明确配置实际 Vault 路径。只有 frontmatter 的既有文件按防损策略保持原样。
+
+`make restart-schedules` 先准备两份定义并备份, 失败恢复磁盘保存的定义及 loaded/unloaded 状态。原内存任务若与磁盘文件不同, 无法据此保证原运行参数完全恢复。失败信息会给出备份目录; 回滚失败时保留现场。重载触发的 RunAtLoad 业务结果独立于调度注册, 不能靠回滚 plist 撤销。
+
+历史补步只修正可识别的生成数值行; Notion 的带格式/链接/mention 摘要保持原样, 不通过扁平化改写手工富文本。

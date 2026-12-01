@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 import typer
+from pydantic import ValidationError
 
 from notes_sync.config.settings import GlobalSettings
 from notes_sync.main import main as core_main
@@ -55,6 +56,9 @@ def run(
         # 4. Run Core Logic
         core_main(settings=settings)
 
+    except ValidationError as error:
+        _report_validation(error)
+        raise typer.Exit(code=1)
     except Exception as e:
         typing_logger = logging.getLogger("typer")
         typing_logger.error(f"Failed to initialize application: {e}")
@@ -78,6 +82,9 @@ def create_diary(
     try:
         settings = GlobalSettings(**load_config(config))
         core_create_diary(settings=settings)
+    except ValidationError as error:
+        _report_validation(error)
+        raise typer.Exit(code=1)
     except Exception as e:
         logging.getLogger("typer").error(f"Failed to create diary: {e}")
         raise typer.Exit(code=1)
@@ -87,6 +94,14 @@ def create_diary(
 def version():
     """Show version information."""
     typer.echo("Antigravity Sync Engine v0.1.0")
+
+
+def _report_validation(error: ValidationError) -> None:
+    fields = [
+        f"{'.'.join(map(str, item['loc']))}: {item['type']}"
+        for item in error.errors(include_input=False, include_context=False)
+    ]
+    logging.getLogger("typer").error("Invalid configuration: %s", "; ".join(fields))
 
 
 if __name__ == "__main__":

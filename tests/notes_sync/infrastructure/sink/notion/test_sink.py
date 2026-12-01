@@ -64,6 +64,15 @@ class TestNotionDiaryTrans:
         )
         assert DiaryKey.STEPS not in props
 
+    def test_guard_step_skip_uses_domain_field_name(self):
+        from notes_sync.core.guard import DefaultDiarySyncGuard
+
+        diary = Diary(date=datetime(2026, 1, 1), report=DiaryReport(steps=1000))
+        decision = DefaultDiarySyncGuard().evaluate(
+            diary, DiarySyncContext(remote_id="existing", steps=2000)
+        )
+        assert DiaryKey.STEPS not in NotionDiaryTrans().transform(diary, decision)
+
     def test_transform_with_weather(self):
         trans = NotionDiaryTrans()
         diary = Diary(
@@ -258,11 +267,11 @@ class TestNotionSink:
     def _update_time_entries(self, content, sink=None, diary_date=date(2026, 11, 15)):
         if sink is None:
             sink = NotionSink(token="test_token", db_id="test_db_id")
-        sink.sink_data(
-            diary_date,
+        # These tests exercise payload/transport behavior. Protected business
+        # writes through sink_data are covered separately against a query server.
+        sink._update_page(
+            f"page_{diary_date.isoformat()}",
             {DiaryKey.TIME_ENTRIES: content, DiaryKey.BED_TIME_PREV: ""},
-            DiarySyncContext(remote_id=f"page_{diary_date.isoformat()}"),
-            SyncDecision(action=SyncAction.UPDATE),
         )
 
     def test_sink_data_creates_new_page(self):
@@ -275,7 +284,9 @@ class TestNotionSink:
         decision = SyncDecision(action=SyncAction.CREATE)
         formatted_props = {DiaryKey.STEPS: 5000}
 
-        with patch.object(sink, "_NotionSink__send_request") as mock_request:
+        with patch.object(sink, "_NotionSink__send_request") as mock_request, patch.object(
+            sink.context_source, "fetch_raw_data", return_value=[]
+        ):
             mock_request.return_value = {"id": "new_page_id"}
             sink.sink_data(today, formatted_props, context, decision)
 
@@ -296,7 +307,13 @@ class TestNotionSink:
         context = DiarySyncContext(remote_id="existing_page_id")
         decision = SyncDecision(action=SyncAction.UPDATE)
 
-        with patch.object(sink, "_NotionSink__send_request") as mock_request:
+        with patch.object(sink, "_NotionSink__send_request") as mock_request, patch.object(
+            sink.context_source, "fetch_raw_data", return_value=[{
+                "id": "existing_page_id", "properties": {
+                    "Date": {"date": {"start": today.isoformat()}}
+                }
+            }]
+        ):
             mock_request.return_value = {"id": "existing_page_id"}
             sink.sink_data(today, props, context, decision)
 

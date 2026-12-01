@@ -48,3 +48,32 @@ def test_toggl_transformer_aggregation():
     assert day1.time_entries[1].content == "Work Task 2"
     assert day1.time_entries[1].category == "Work"
     assert day1.time_entries[1].sub_category == "Job"
+
+
+def test_null_tags_are_empty_but_invalid_tags_are_rejected():
+    import pytest
+    from pydantic import ValidationError
+    row = {"start": "2025-12-15T01:00:00Z", "stop": "2025-12-15T02:00:00Z", "tags": None}
+    diary = next(iter(TogglSourceTransformer().to_internal_model([row]).values()))
+    assert diary.time_entries[0].tags == []
+    with pytest.raises(ValidationError):
+        TogglSourceTransformer().to_internal_model([{**row, "tags": ""}])
+
+
+def test_multiday_and_midnight_entries_have_one_positive_slice_per_day():
+    from .test_source import local_timezone
+    row = {"start": "2026-01-01T23:00:00Z", "stop": "2026-01-04T07:00:00Z"}
+    with local_timezone("UTC"):
+        mapping = TogglSourceTransformer().to_internal_model([row])
+        assert [diary.time_entries[0].duration for diary in mapping.values()] == [3600, 86400, 86400, 25200]
+        midnight = TogglSourceTransformer().to_internal_model([{**row, "stop": "2026-01-02T00:00:00Z"}])
+    assert list(midnight) == [date(2026, 1, 1)]
+
+
+def test_duration_only_has_an_end_and_running_timer_is_not_completed():
+    from .test_source import local_timezone
+    row = {"start": "2026-01-01T23:00:00Z", "stop": None, "duration": 7200}
+    with local_timezone("UTC"):
+        mapping = TogglSourceTransformer().to_internal_model([row])
+        assert [diary.time_entries[0].duration for diary in mapping.values()] == [3600, 3600]
+        assert TogglSourceTransformer().to_internal_model([{**row, "duration": -1}]) == {}

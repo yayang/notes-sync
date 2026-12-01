@@ -1,6 +1,7 @@
 import logging
+from datetime import date
 
-from notes_sync.config.settings import get_settings
+from notes_sync.config.settings import GlobalSettings, get_settings
 from notes_sync.core.protocols import (
     DiaryEnricher,
     DiarySink,
@@ -67,31 +68,36 @@ class SinkProvider:
         self.ctx_trans = ctx_trans
 
 
-def _create_toggl_source() -> SourceProvider:
+def _create_toggl_source(settings: GlobalSettings) -> SourceProvider:
     """内部工厂：处理具体的 Toggl 构造逻辑"""
     source: DiarySource | None = None
-    s = get_settings()
+    s = settings
     if s.USE_MOCK_SOURCE:
-        source = TogglMockSource()
+        source = TogglMockSource(retry=s.retry)
     else:
-        source = TogglSource(api_token=s.TOGGL_API_TOKEN, cache_dir=s.CACHE_DIR)
+        source = TogglSource(api_token=s.TOGGL_API_TOKEN, cache_dir=None if s.DRY_RUN else s.CACHE_DIR, retry=s.retry, history_start=date.fromisoformat(s.EARLIEST_SYNC_DATE))
     return SourceProvider(source, TogglSourceTransformer())
 
 
 SOURCE_FACTORY = {SourceName.TOGGL: _create_toggl_source}
 
 
-SINK_FACTORY = {
-    SinkName.NOTION: lambda s: SinkProvider(
+def _create_notion_sink(s: GlobalSettings) -> SinkProvider:
+    context_source = NotionSyncContextSource(s.NOTION_TOKEN, s.NOTION_DATABASE_ID, retry=s.retry)
+    return SinkProvider(
         SinkName.NOTION,
-        NotionSink(s.NOTION_TOKEN, s.NOTION_DATABASE_ID),
+        NotionSink(s.NOTION_TOKEN, s.NOTION_DATABASE_ID, dry_run=s.DRY_RUN, retry=s.retry, context_source=context_source),
         NotionDiaryTrans(),
-        NotionSyncContextSource(s.NOTION_TOKEN, s.NOTION_DATABASE_ID),
+        context_source,
         NotionSyncContextTrans(),
-    ),
+    )
+
+
+SINK_FACTORY = {
+    SinkName.NOTION: _create_notion_sink,
     SinkName.OBSIDIAN: lambda s: SinkProvider(
         SinkName.OBSIDIAN,
-        ObsidianSink(s.OBSIDIAN_VAULT_PATH),
+        ObsidianSink(s.OBSIDIAN_VAULT_PATH, dry_run=s.DRY_RUN),
         ObsidianDiaryTrans(),
         ObsidianSyncContextSource(s.OBSIDIAN_VAULT_PATH),
         ObsidianSyncContextTrans(),
@@ -99,8 +105,8 @@ SINK_FACTORY = {
 }
 
 
-def get_source_provider(source_name: SourceName) -> SourceProvider:
-    settings = get_settings()
+def get_source_provider(source_name: SourceName, settings: GlobalSettings | None = None) -> SourceProvider:
+    settings = settings or get_settings()
     factory = SOURCE_FACTORY.get(source_name)
 
     if not factory:
@@ -110,21 +116,23 @@ def get_source_provider(source_name: SourceName) -> SourceProvider:
     if settings.USE_MOCK_SOURCE:
         logger.info(f"USING MOCK SOURCE FOR {source_name.value}")
 
-    return factory()
+    return factory(settings)
 
 
-def get_enrichers(source_provider: SourceProvider) -> list[DiaryEnricher]:
-    enrichers = [
-        StepsEnricher(StepsSource(get_settings().STEPS_DATA_FILE)),
+def get_enrichers(source_provider: SourceProvider, settings: GlobalSettings | None = None) -> list[DiaryEnricher]:
+    settings = settings or get_settings()
+    enrichers: list[DiaryEnricher] = [
         SleepEnricher(
             source_provider.source,
             source_provider.s_trans,
         ),
         StatisticsEnricher(),
         SummaryEnricher(),
-        WeatherEnricher(),
-        VisualEnricher(),
+        WeatherEnricher(settings),
+        VisualEnricher(settings.DATE_ICON_BASE_URL),
     ]
+    if settings.STEPS_DATA_FILE is not None:
+        enrichers.insert(0, StepsEnricher(StepsSource(settings.STEPS_DATA_FILE, retry=settings.retry)))
     # 使用 (priority, original_index) 元组作为排序键，确保稳定性
     return [
         e
@@ -134,10 +142,14 @@ def get_enrichers(source_provider: SourceProvider) -> list[DiaryEnricher]:
     ]
 
 
-def get_sink_providers(sink_names: list[SinkName]) -> list[SinkProvider]:
+def get_sink_providers(sink_names: list[SinkName], settings: GlobalSettings | None = None) -> list[SinkProvider]:
+    settings = settings or get_settings()
     providers = []
 
     for s_name in sink_names:
-        providers.append(SINK_FACTORY[s_name](get_settings()))
+        provider = SINK_FACTORY[s_name](settings)
+        provider.ctx_source.limit = settings.retry.limit
+        provider.ctx_source.delay = settings.retry.delay
+        providers.append(provider)
 
     return providers

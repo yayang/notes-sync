@@ -41,6 +41,8 @@ class CreateDiaryWorkflow:
         raw_contexts = provider.ctx_source.fetch_raw_data(diary_date, diary_date)
         contexts = provider.ctx_trans.to_context(raw_contexts)
         context = contexts.get(diary_date) or DiarySyncContext()
+        if context.error:
+            raise ValueError(context.error)
         if context.remote_id:
             logger.info("[%s] Diary already exists for %s", provider.name, diary_date)
             return

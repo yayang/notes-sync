@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel
+from datetime import date
+
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -16,8 +18,8 @@ DEFAULT_LOG_DIR = Path(
 
 
 class RetryConfig(BaseModel):
-    limit: int = 2
-    delay: int = 10
+    limit: int = Field(default=2, ge=0, le=10)
+    delay: int = Field(default=10, ge=0, le=60)
 
 
 class LogConfig(BaseModel):
@@ -28,7 +30,7 @@ class LogConfig(BaseModel):
 
 class GlobalSettings(BaseSettings):
     # Sync Defaults
-    LOOKBACK_WINDOW_DAYS: int = 0
+    LOOKBACK_WINDOW_DAYS: int = Field(default=0, ge=0)
     DRY_RUN: bool = False
     USE_MOCK_SOURCE: bool = False
 
@@ -46,8 +48,8 @@ class GlobalSettings(BaseSettings):
     # 脚本遇到这一天(含)之前的日期，会直接跳过，防止污染历史数据。
     EARLIEST_SYNC_DATE: str
 
-    retry: RetryConfig = RetryConfig()
-    log: LogConfig = LogConfig()
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+    log: LogConfig = Field(default_factory=LogConfig)
     CACHE_DIR: Path = PROJECT_ROOT / ".cache"
 
     DATE_ICON_BASE_URL: str
@@ -60,7 +62,14 @@ class GlobalSettings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
+
+    @field_validator("EARLIEST_SYNC_DATE")
+    @classmethod
+    def validate_earliest_date(cls, value: str) -> str:
+        date.fromisoformat(value)
+        return value
 
 
 @lru_cache()

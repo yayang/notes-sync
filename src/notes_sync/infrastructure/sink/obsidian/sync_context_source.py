@@ -40,11 +40,16 @@ class ObsidianSyncContextSource(DiarySyncContextSource):
             file_path = self.path_resolver.get_diary_path(cur_date)
 
             if file_path.exists():
+                try:
+                    content = file_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeError) as error:
+                    results.append({"date": cur_date, "file_path": str(file_path), "error": f"Cannot read diary: {type(error).__name__}"})
+                    continue
                 results.append(
                     {
                         "date": cur_date,
                         "file_path": str(file_path),
-                        "content": file_path.read_text(encoding="utf-8"),
+                        "content": content,
                     }
                 )
             else:

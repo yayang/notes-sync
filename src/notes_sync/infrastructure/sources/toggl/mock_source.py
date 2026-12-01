@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from notes_sync.core.protocols import DiarySource
@@ -6,44 +6,22 @@ from notes_sync.core.protocols import DiarySource
 
 class TogglMockSource(DiarySource):
     def _do_fetch(self, start_date: date, end_date: date) -> list[Any]:
-        """
-        Returns mock data mimicking Toggl API response.
-        Simulating a day with:
-        - Work: 4 hours
-        - Sleep: 8 hours
-        - Entertainment: 2 hours
-        """
-        base_date = start_date.strftime("%Y-%m-%d")
-
-        return [
-            # 1. Sleep (00:00 - 08:00)
-            {
-                "id": 1001,
-                "project_id": 101,  # Assuming 101 is mapped to Sleep
-                "start": f"{base_date}T00:00:00+00:00",
-                "stop": f"{base_date}T08:00:00+00:00",
-                "duration": 28800,
-                "description": "Sleep",
-                "tags": [],
-            },
-            # 2. Work (09:00 - 13:00)
-            {
-                "id": 1002,
-                "project_id": 102,
-                "start": f"{base_date}T09:00:00+00:00",
-                "stop": f"{base_date}T13:00:00+00:00",
-                "duration": 14400,
-                "description": "Coding Feature X",
-                "tags": ["DeepWork"],
-            },
-            # 3. Entertainment (20:00 - 22:00)
-            {
-                "id": 1003,
-                "project_id": 103,
-                "start": f"{base_date}T20:00:00+00:00",
-                "stop": f"{base_date}T22:00:00+00:00",
-                "duration": 7200,
-                "description": "Watch Movie",
-                "tags": ["Relax"],
-            },
-        ]
+        """Generate each requested local day without performing network I/O."""
+        result = []
+        current = start_date
+        while current <= end_date:
+            for index, (start_hour, end_hour, description, project, tags) in enumerate([
+                (0, 8, "Sleep", "💤 Sleep", []),
+                (9, 13, "Coding Feature X", "💻 Develop", ["DeepWork"]),
+                (20, 22, "Watch Movie", "🍿 被动娱乐", ["Relax"]),
+            ]):
+                start = datetime.combine(current, datetime.min.time()).replace(hour=start_hour).astimezone()
+                stop = datetime.combine(current, datetime.min.time()).replace(hour=end_hour).astimezone()
+                result.append({
+                    "id": current.toordinal()*10 + index,
+                    "start": start.isoformat(), "stop": stop.isoformat(),
+                    "duration": int(stop.timestamp() - start.timestamp()),
+                    "description": description, "project_name": project, "tags": tags,
+                })
+            current += timedelta(days=1)
+        return result

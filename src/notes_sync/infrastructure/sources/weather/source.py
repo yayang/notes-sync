@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from typing import Any, ClassVar
 
 import httpx
+from notes_sync.config.settings import RetryConfig
 from notes_sync.core.protocols import DiarySource
 
 logger = logging.getLogger(__name__)
@@ -20,7 +21,8 @@ class OpenMeteoSource(DiarySource):
         "https://air-quality-api.open-meteo.com/v1/air-quality"
     )
 
-    def __init__(self, lat: float, lon: float, cache_dir=None):
+    def __init__(self, lat: float, lon: float, cache_dir=None, *, retry: RetryConfig | None = None):
+        super().__init__(retry=retry)
         self.lat = lat
         self.lon = lon
         self.cache_dir = cache_dir  # Placeholder for future caching

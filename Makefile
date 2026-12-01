@@ -32,30 +32,14 @@ prepare-logs:
 	fi
 
 run: prepare-logs ## Run the sync tool (usage: make run [config=params/default.json])
-	@NOTES_SYNC_LOG_DIR="$(LOG_DIR)" PYTHONPATH=src $(PYTHON) -m notes_sync.cli run --config $(or $(config),params/default.json)
+	@NOTES_SYNC_LOG_DIR="$(LOG_DIR)" PYTHONPATH=src $(PYTHON) -m notes_sync.cli run --config "$(or $(config),params/default.json)"
 
 create-diary: prepare-logs ## Create today's missing diary entries
-	@NOTES_SYNC_LOG_DIR="$(LOG_DIR)" PYTHONPATH=src $(PYTHON) -m notes_sync.cli create-diary --config $(or $(config),params/default.json)
+	@NOTES_SYNC_LOG_DIR="$(LOG_DIR)" PYTHONPATH=src $(PYTHON) -m notes_sync.cli create-diary --config "$(or $(config),params/default.json)"
 
 ##@ Scheduling
 restart-schedules: prepare-logs ## Deploy, reload, and immediately run both schedules
-	@mkdir -p "$(LAUNCH_AGENTS_DIR)"
-	@set -e; for label in $(LAUNCHD_LABELS); do \
-		destination="$(LAUNCH_AGENTS_DIR)/$$label.plist"; \
-		temporary="$$destination.tmp"; \
-		$(PYTHON) scripts/render_launchd.py \
-			--project-root "$(PROJECT_ROOT)" \
-			--log-dir "$(LOG_DIR)" \
-			--output "$$temporary" \
-			"$(PROJECT_ROOT)/deploy/macos/$$label.plist"; \
-		mv -f "$$temporary" "$$destination"; \
-	done
-	@set -e; uid=$$(id -u); \
-	for label in $(LAUNCHD_LABELS); do \
-		plist="$(LAUNCH_AGENTS_DIR)/$$label.plist"; \
-		launchctl bootout "gui/$$uid/$$label" 2>/dev/null || true; \
-		launchctl bootstrap "gui/$$uid" "$$plist"; \
-	done
+	@$(PYTHON) scripts/restart_schedules.py --project-root "$(PROJECT_ROOT)" --log-dir "$(LOG_DIR)" --agents-dir "$(LAUNCH_AGENTS_DIR)"
 	@echo "Schedules restarted. Logs: $(LOG_FILE)"
 
 ##@ Development

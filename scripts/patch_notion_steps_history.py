@@ -7,7 +7,14 @@ import argparse
 import sys
 from datetime import date
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SRC_ROOT = PROJECT_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
 from notes_sync.config.settings import get_settings
+from notes_sync.core.write_policy import is_archived
 from notes_sync.infrastructure.sink.notion.mapping import DiaryKey
 from notes_sync.infrastructure.sink.notion.sink import NotionSink
 from notes_sync.infrastructure.sink.notion.sync_context_source import (
@@ -18,12 +25,6 @@ from notes_sync.infrastructure.sink.notion.sync_context_trans import (
 )
 from notes_sync.models.models import DiarySyncContext
 from notes_sync.models.schema import SyncAction, SyncDecision
-
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SRC_ROOT = PROJECT_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
 
 
 def _parse_args() -> argparse.Namespace:
@@ -57,6 +58,8 @@ def _load_steps(path: Path) -> dict[date, int]:
 
         day = date.fromisoformat(parts[0])
         steps = int(parts[1])
+        if steps < 0:
+            raise ValueError(f"Negative steps at line {lineno}")
         if day in mapping:
             raise ValueError(f"Duplicate date at line {lineno}: {day.isoformat()}")
         mapping[day] = steps
@@ -91,6 +94,7 @@ def _fetch_notion_context(start_date: date, end_date: date) -> dict[date, DiaryS
     raw_data = NotionSyncContextSource(
         token=settings.NOTION_TOKEN,
         database_id=settings.NOTION_DATABASE_ID,
+        retry=settings.retry,
     ).fetch_raw_data(start_date, end_date)
     return NotionSyncContextTrans().to_context(raw_data)
 
@@ -108,7 +112,11 @@ def _print_plan(
         if context is None or context.remote_id is None:
             missing.append((day, "not found in Notion"))
             continue
-        if context.steps == target:
+        if is_archived(context.status):
+            print(f"skip {day.isoformat()}: diary is archived")
+            continue
+        if context.steps is not None and target <= context.steps:
+            print(f"skip {day.isoformat()}: existing steps already meet or exceed target")
             continue
         updates.append((day, target, context.steps, context.remote_id))
 
@@ -131,7 +139,9 @@ def _print_plan(
 
 def _apply_updates(updates: list[tuple[date, int, int | None, str]]) -> None:
     settings = get_settings()
-    sink = NotionSink(settings.NOTION_TOKEN, settings.NOTION_DATABASE_ID)
+    sink = NotionSink(
+        settings.NOTION_TOKEN, settings.NOTION_DATABASE_ID, retry=settings.retry
+    )
     sync_decision = SyncDecision(action=SyncAction.UPDATE)
 
     for day, target, _current, remote_id in updates:
@@ -141,7 +151,7 @@ def _apply_updates(updates: list[tuple[date, int, int | None, str]]) -> None:
             context=DiarySyncContext(remote_id=remote_id),
             sync_decision=sync_decision,
         )
-        print(f"updated {day.isoformat()} -> {target}")
+        print(f"processed {day.isoformat()}: requested steps={target}")
 
 
 def main() -> int:

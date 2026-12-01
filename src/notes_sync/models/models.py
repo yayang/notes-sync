@@ -107,6 +107,7 @@ class DiarySyncContext(BaseModel):
     status: Optional[str] = None
     steps: Optional[int] = None
     has_time_entries: bool = False
+    error: Optional[str] = None
 
 
 class Diary(BaseNote):

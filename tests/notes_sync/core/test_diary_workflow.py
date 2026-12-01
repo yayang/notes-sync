@@ -1,5 +1,6 @@
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from email.utils import format_datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -17,14 +18,20 @@ from notes_sync.models.models import DiarySyncContext
 from notes_sync.models.schema import SinkName, SyncAction
 
 
-@pytest.mark.parametrize("fail_on_sleep_fetch", [False, True])
-def test_toggl_rate_limit_aborts_before_writing(monkeypatch, fail_on_sleep_fetch):
+@pytest.mark.parametrize("fail_on_reports", [False, True])
+def test_toggl_rate_limit_aborts_before_writing(monkeypatch, fail_on_reports):
     response = requests.Response()
     response.status_code = 402
     empty = Mock()
-    empty.json.return_value = []
-    responses = [empty, response] if fail_on_sleep_fetch else [response]
-    monkeypatch.setattr(requests, "get", Mock(side_effect=responses))
+    def read(url, **kwargs):
+        if not fail_on_reports:
+            return response
+        successful = Mock()
+        successful.headers = {'Date': format_datetime(datetime.now(timezone.utc), usegmt=True)}
+        successful.json.return_value = {'id': 1, 'timezone': 'UTC'} if url.endswith('/me') else [{'id': 1}]
+        return successful
+    monkeypatch.setattr(requests, "get", read)
+    monkeypatch.setattr(requests, "post", Mock(return_value=response))
     monkeypatch.setattr(
         "notes_sync.core.diary_workflow.get_settings",
         lambda: SimpleNamespace(EARLIEST_SYNC_DATE=date.today().isoformat()),
@@ -99,7 +106,7 @@ def test_write_retries_only_the_failed_item(monkeypatch, retry_succeeds):
     assert f"notion/{invalid_day}: validation failed" in str(error.value)
     assert f"notion/{transform_failure_day}: invalid diary" in str(error.value)
     assert (f"notion/{start}: connection failed" in str(error.value)) is not retry_succeeds
-    source.fetch_raw_data.assert_called_once_with(start, end)
+    source.fetch_raw_data.assert_called_once_with(start - timedelta(days=1), end)
     enricher.enrich.assert_called_once()
     assert notion.ctx_source.fetch_raw_data.call_args_list == [
         call(start, end), call(start, start)
