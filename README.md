@@ -60,8 +60,9 @@ Run these commands from the repository root.
    make restart-schedules
    ```
 
-   This renders the portable plist templates with the current project path,
-   deploys them to `~/Library/LaunchAgents`, and reloads both schedules.
+   This renders the plist templates, validates both job configurations, and
+   reloads the jobs in `~/Library/LaunchAgents`. Check `hourly.log` and
+   `create-diary.log` for the results of the runs triggered on load.
 
 ## Scheduling
 

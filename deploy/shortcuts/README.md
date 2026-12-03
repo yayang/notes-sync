@@ -8,4 +8,4 @@ Input format:
 
 `YYYY-MM-DD,1234\n`
 
-This matches the repository's `steps` source parser.
+The sync and history commands keep the highest cumulative count when the shortcut appends multiple samples for the same day.

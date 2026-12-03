@@ -13,6 +13,7 @@ def isolated_configuration(monkeypatch, tmp_path):
         "TOGGL_API_TOKEN": "test-toggl",
         "NOTION_TOKEN": "test-notion",
         "NOTION_DATABASE_ID": "test-database",
+        "NOTION_DATA_SOURCE_ID": "",
         "OBSIDIAN_VAULT_PATH": str(tmp_path / "vault"),
         "STEPS_DATA_FILE": str(tmp_path / "steps.txt"),
         "CACHE_DIR": str(tmp_path / "cache"),

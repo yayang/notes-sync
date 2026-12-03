@@ -107,18 +107,19 @@ class TogglReportsReader:
         if not isinstance(row, dict) or row.get("user_id") != user_id:
             raise ValueError("Toggl Reports returned data outside the current account")
         intervals = row.get("time_entries")
-        if not isinstance(intervals, list):
-            raise ValueError("Toggl Reports time_entries must be a list")
+        if not isinstance(intervals, list) or not intervals:
+            raise ValueError("Toggl Reports row must contain time_entries")
         for interval in intervals:
             if not isinstance(interval, dict) or interval.get("id") is None:
                 raise ValueError("Toggl Reports time entry must have an identity")
             if not isinstance(interval.get("start"), str):
                 raise ValueError("Toggl Reports time entry must have a start")
+            seconds = interval.get("seconds")
             yield {
                 "id": interval["id"],
                 "start": interval["start"],
                 "stop": interval.get("stop"),
-                "duration": interval.get("seconds", interval.get("duration")),
+                "duration": interval.get("duration") if seconds is None else seconds,
                 "description": row.get("description"),
                 "project_id": row.get("project_id"),
                 "workspace_id": workspace_id,

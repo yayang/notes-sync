@@ -59,8 +59,9 @@ LaunchAgent 分别负责每小时同步和每日日记创建。
     make restart-schedules
     ```
 
-    此命令使用当前项目路径渲染可移植的 plist 模板，将其部署到
-    `~/Library/LaunchAgents`，然后重新加载两个定时任务。
+    此命令渲染 plist 模板并预检两个任务的配置, 然后重载
+    `~/Library/LaunchAgents` 中的任务。加载时触发的执行结果见
+    `hourly.log` 和 `create-diary.log`。
 
 ## 定时任务
 

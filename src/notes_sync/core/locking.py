@@ -5,9 +5,13 @@ import hashlib
 import os
 import sys
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+
+_DARWIN_PC_CASE_SENSITIVE = 11  # <sys/unistd.h>
 
 
 def lock_directory() -> Path:
@@ -17,6 +21,25 @@ def lock_directory() -> Path:
         else Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
     )
     return Path(os.environ.get("NOTES_SYNC_LOCK_DIR", state_root / "notes-sync" / "locks"))
+
+
+def filesystem_lock_path(path: Path) -> str:
+    """Identify a destination consistently before and after it is created."""
+    resolved = path.resolve()
+    if sys.platform == "darwin":
+        canonical = unicodedata.normalize("NFC", str(resolved))
+        for ancestor in (resolved, *resolved.parents):
+            try:
+                case_sensitive = os.pathconf(ancestor, _DARWIN_PC_CASE_SENSITIVE)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                break
+            if case_sensitive == 1:
+                return canonical
+            break
+        return canonical.casefold()
+    return str(resolved)
 
 
 @contextmanager

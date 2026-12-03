@@ -6,7 +6,6 @@ SHORTCUTS_OUT := output/shortcuts
 LOG_DIR ?= $(HOME)/Library/Logs/notes-sync
 WORKSPACE_RUNTIME_DIR ?=
 LOG_LINK := $(if $(strip $(WORKSPACE_RUNTIME_DIR)),$(WORKSPACE_RUNTIME_DIR)/20_Logs/notes-sync,)
-LOG_FILE := $(LOG_DIR)/notes_sync.log
 PROJECT_ROOT := $(abspath .)
 LAUNCH_AGENTS_DIR := $(HOME)/Library/LaunchAgents
 LAUNCHD_LABELS := com.notes-sync.hourly com.notes-sync.create-diary
@@ -38,9 +37,8 @@ create-diary: prepare-logs ## Create today's missing diary entries
 	@NOTES_SYNC_LOG_DIR="$(LOG_DIR)" PYTHONPATH=src $(PYTHON) -m notes_sync.cli create-diary --config "$(or $(config),params/default.json)"
 
 ##@ Scheduling
-restart-schedules: prepare-logs ## Deploy, reload, and immediately run both schedules
+restart-schedules: prepare-logs ## Validate configuration and reload both schedules
 	@$(PYTHON) scripts/restart_schedules.py --project-root "$(PROJECT_ROOT)" --log-dir "$(LOG_DIR)" --agents-dir "$(LAUNCH_AGENTS_DIR)"
-	@echo "Schedules restarted. Logs: $(LOG_FILE)"
 
 ##@ Development
 check: ## Run type checking and tests

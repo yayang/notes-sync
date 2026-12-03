@@ -25,7 +25,7 @@ make run config=params/custom.json
 Hourly sync and daily diary creation run as independent schedules.
 
 ```bash
-make restart-schedules  # Deploy, reload, and run both schedules
+make restart-schedules  # Validate and reload both schedules
 ```
 
 Edit `deploy/macos/com.notes-sync.create-diary.plist` to change the daily
@@ -88,7 +88,7 @@ TOGGL_RATE_LIMIT_PER_HOUR = 30
 
 ## 数据保护与恢复
 
-`EARLIEST_SYNC_DATE` 是已确认的 Toggl 来源历史起点及最早同步日期。Reports API 每次最多一年, 本应用按日期窗和游标读取, 单轮最多 20 页, 用服务端 HTTP Date 水位核查扫描变更; 过大历史或扫描期间变更会明确失败, 保留目标。历史起点前不应存在延伸到此后的记录。若需要更早历史, 先确认并调整该配置, 再进行隔离验证。
+`EARLIEST_SYNC_DATE` 是已确认的 Toggl 来源历史起点, 同时约束 `run` 和 `create-diary` 的最早写入日期。历史起点前不应存在延伸到此后的记录。读取限制和失败行为见[当前架构](ARCHITECTURE.md#当前同步流程)。
 
 `DRY_RUN=true` 预览两条 CLI 命令, 允许查询和运行日志, 不写目标或业务缓存。两个补步脚本默认预览, `--apply` 也不解除归档和步数保护。
 
@@ -96,6 +96,6 @@ TOGGL_RATE_LIMIT_PER_HOUR = 30
 
 Notion 未知写入结果的标记不能按等待时间自动清除, 见[处置手册](RUNBOOK-notion-unknown-write.md)。本地日记为符号链接时拒绝替换, 需明确配置实际 Vault 路径。只有 frontmatter 的既有文件按防损策略保持原样。
 
-`make restart-schedules` 先准备两份定义并备份, 失败恢复磁盘保存的定义及 loaded/unloaded 状态。原内存任务若与磁盘文件不同, 无法据此保证原运行参数完全恢复。失败信息会给出备份目录; 回滚失败时保留现场。重载触发的 RunAtLoad 业务结果独立于调度注册, 不能靠回滚 plist 撤销。
+`make restart-schedules` 先用两份模板的解释器、工作目录和环境检查配置及本地日志路径, 再备份并重载。配置请放在 JSON、项目 `.env` 或 plist 的 `EnvironmentVariables`。加载失败时恢复磁盘定义及 loaded/unloaded 状态, 并给出备份目录。原任务的内存参数可能与磁盘定义不同, 已触发的业务写入也需要单独核对。注册完成后在 `hourly.log` 和 `create-diary.log` 核对 RunAtLoad 任务结果。
 
-历史补步只修正可识别的生成数值行; Notion 的带格式/链接/mention 摘要保持原样, 不通过扁平化改写手工富文本。
+实时同步与历史补步都可以读取 Shortcut 逐次追加的累计步数, 同日取最大值。历史补步只修正可识别的生成数值行, 并保留 Notion 带格式、链接或 mention 的摘要。

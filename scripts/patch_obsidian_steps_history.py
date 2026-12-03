@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -15,6 +14,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from notes_sync.config.settings import get_settings
 from notes_sync.infrastructure.sink.obsidian.sink import ObsidianSink
+from notes_sync.infrastructure.sources.steps.source import read_step_counts
 
 
 def _parse_args() -> argparse.Namespace:
@@ -34,32 +34,9 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _load_steps(path: Path) -> dict[date, int]:
-    if not path.exists():
-        raise FileNotFoundError(f"Steps file not found: {path}")
-
-    mapping: dict[date, int] = {}
-    for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not raw_line.strip():
-            continue
-        parts = raw_line.split(",")
-        if len(parts) != 2:
-            raise ValueError(f"Invalid format at line {lineno}: {raw_line}")
-        day = date.fromisoformat(parts[0])
-        steps = int(parts[1])
-        if steps < 0:
-            raise ValueError(f"Negative steps at line {lineno}")
-        if day in mapping:
-            raise ValueError(f"Duplicate date at line {lineno}: {day.isoformat()}")
-        mapping[day] = steps
-    if not mapping:
-        raise ValueError("Steps file is empty.")
-    return mapping
-
-
 def main() -> int:
     args = _parse_args()
-    steps_mapping = _load_steps(args.steps_file)
+    steps_mapping = read_step_counts(args.steps_file)
     sink = ObsidianSink(get_settings().OBSIDIAN_VAULT_PATH, dry_run=not args.apply)
 
     patched_count = 0

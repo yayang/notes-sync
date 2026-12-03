@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -64,6 +65,51 @@ def test_repeated_cursor_aborts_instead_of_treating_result_as_complete(monkeypat
     mock_http(monkeypatch, lambda request: httpx.Response(200, json={"results": [], "has_more": True, "next_cursor": "same"}))
     with pytest.raises(ValueError, match="cursor"):
         NotionSyncContextSource("t", "d").fetch_raw_data(date(2026, 1, 1), date(2026, 1, 1))
+
+
+@pytest.mark.parametrize("truncated_page", [1, 2])
+def test_history_aborts_before_any_patch_when_notion_reports_truncation(
+    monkeypatch, tmp_path, truncated_page,
+):
+    from scripts import patch_notion_steps_history as history
+
+    source = tmp_path / "steps.txt"
+    source.write_text("2026-01-01,3000\n2026-01-02,4000\n")
+    monkeypatch.setattr("sys.argv", ["patch_notion_steps_history.py", str(source), "--apply"])
+    monkeypatch.setattr(history, "get_settings", lambda: SimpleNamespace(
+        NOTION_TOKEN="token", NOTION_DATABASE_ID="db", NOTION_DATA_SOURCE_ID="source",
+        retry=RetryConfig(limit=0),
+    ))
+    queries = 0
+    patches = []
+
+    def handler(request):
+        nonlocal queries
+        if request.method == "GET":
+            assert request.url.path == "/v1/data_sources/source"
+            return httpx.Response(200, json={"parent": {"type": "database_id", "database_id": "db"}})
+        if request.method == "PATCH":
+            patches.append(request)
+            return httpx.Response(200, json={})
+        assert request.url.path == "/v1/data_sources/source/query"
+        args = json.loads(request.content)
+        queries += 1
+        if queries == 2:
+            assert args["start_cursor"] == "more"
+        payload = {
+            "results": [page(day="2026-01-01", Steps={"number": 1000})] if queries == 1 else [],
+            "has_more": queries == 1,
+            "next_cursor": "more" if queries == 1 else None,
+        }
+        if queries == truncated_page:
+            payload["request_status"] = {"type": "incomplete", "incomplete_reason": "query_result_limit_reached"}
+        return httpx.Response(200, json=payload)
+
+    mock_http(monkeypatch, handler)
+    with pytest.raises(RuntimeError, match="incomplete results"):
+        history.main()
+    assert queries == truncated_page
+    assert not patches
 
 
 @pytest.mark.parametrize("status", [429, 529])

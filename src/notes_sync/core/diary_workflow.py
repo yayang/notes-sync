@@ -16,6 +16,17 @@ from notes_sync.models.schema import SyncAction
 logger = logging.getLogger(__name__)
 
 
+def sync_window(days: int, earliest: date) -> tuple[date, date] | None:
+    if days < 0:
+        raise ValueError("Lookback days must not be negative")
+    end = date.today()
+    if earliest > end:
+        logger.info("No dates are eligible for synchronization")
+        return None
+    start = end - timedelta(days=min(days, (end - earliest).days))
+    return start, end
+
+
 class SyncDiaryWorkflow:
     def __init__(
         self,
@@ -33,22 +44,15 @@ class SyncDiaryWorkflow:
         self.sink_providers = sink_providers
         self.settings = settings
 
-    def run(self, days: int):
-        # 1. Date Slicing
-        start_date = date.today() - timedelta(days=days)
-        if days < 0:
-            raise ValueError("Lookback days must not be negative")
+    def run(self, days: int) -> None:
         earliest_date = date.fromisoformat((self.settings or get_settings()).EARLIEST_SYNC_DATE)
-        start_date = max(start_date, earliest_date)
-        end_date = date.today()
-        if start_date > end_date:
-            logger.info("No dates are eligible for synchronization")
-            return
+        window = sync_window(days, earliest_date)
+        if window is not None:
+            self.run_window(*window)
 
-        logger.info(f"--- Starting Sync for {start_date} to {end_date} ---")
-
-        # 2. Execute Sync Cycle
-        self._execute_sync_cycle(start_date, end_date)
+    def run_window(self, start: date, end: date) -> None:
+        logger.info("--- Starting Sync for %s to %s ---", start, end)
+        self._execute_sync_cycle(start, end)
 
     def _execute_sync_cycle(self, start: date, end: date):
         try:
@@ -112,7 +116,7 @@ class SyncDiaryWorkflow:
                     failures.append(f"{chnl.name}/{day}: {context.error}")
                     continue
                 try:
-                    self.__sync_diary(chnl, day, diary, context)
+                    self.__sync_diary(chnl, day, diary, context, ctx_raw)
                 except Exception as e:
                     logger.error("[SinkError] %s failed for %s: %s", chnl.name, day, e)
                     failures.append(f"{chnl.name}/{day}: {e}")
@@ -121,15 +125,19 @@ class SyncDiaryWorkflow:
             raise RuntimeError("; ".join(failures))
 
     def __sync_diary(
-        self, provider: SinkProvider, day: date, diary: Diary, context: DiarySyncContext
+        self, provider: SinkProvider, day: date, diary: Diary, context: DiarySyncContext,
+        raw_context: list,
     ) -> None:
         try:
+            # Record what this read proved before the guard can skip the write.
+            provider.sink.observe_context(day, raw_context)
             self.__write_diary(provider, day, diary, context)
         except RetryableSinkError as error:
             logger.warning("[SinkRetry] %s for %s: %s", provider.name, day, error)
             sleep(SINK_RETRY_DELAY_SECONDS)
             raw_context = provider.ctx_source.fetch_raw_data(day, day)
             contexts = provider.ctx_trans.to_context(raw_context)
+            provider.sink.observe_context(day, raw_context)
             self.__write_diary(
                 provider, day, diary, contexts.get(day) or DiarySyncContext()
             )

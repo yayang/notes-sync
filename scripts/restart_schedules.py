@@ -23,7 +23,11 @@ from notes_sync.core.locking import target_lock
 from scripts.render_launchd import render_launchd
 
 
-LABELS = ("com.notes-sync.hourly", "com.notes-sync.create-diary")
+SCHEDULE_COMMANDS = {
+    "com.notes-sync.hourly": "run",
+    "com.notes-sync.create-diary": "create-diary",
+}
+LABELS = tuple(SCHEDULE_COMMANDS)
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,54 @@ def _atomic_write(destination: Path, content: bytes, mode: int) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _validate_job(label: str, config: dict) -> None:
+    arguments = config.get("ProgramArguments")
+    if (
+        not isinstance(arguments, list)
+        or len(arguments) < 4
+        or not all(isinstance(argument, str) and argument for argument in arguments)
+        or arguments[1:4] != ["-m", "notes_sync.cli", SCHEDULE_COMMANDS[label]]
+        or config.get("Program", arguments[0]) != arguments[0]
+    ):
+        raise ValueError(f"Invalid ProgramArguments for {label}")
+
+    executable = Path(arguments[0])
+    if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
+        raise ValueError(f"LaunchAgent executable is unavailable for {label}: {executable}")
+
+    working_directory = config.get("WorkingDirectory")
+    if not isinstance(working_directory, str):
+        raise ValueError(f"Missing WorkingDirectory for {label}")
+    cwd = Path(working_directory)
+    if not cwd.is_absolute() or not cwd.is_dir():
+        raise ValueError(f"LaunchAgent working directory is unavailable for {label}: {cwd}")
+
+    overrides = config.get("EnvironmentVariables", {})
+    if not isinstance(overrides, dict) or not all(isinstance(value, str) for value in overrides.values()):
+        raise ValueError(f"Invalid EnvironmentVariables for {label}")
+    # Interactive application settings must not mask missing settings in the job.
+    environment = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR") if key in os.environ}
+    environment.update(overrides)
+
+    validator = [*arguments[:3], "validate-config", *arguments[4:]]
+    try:
+        result = subprocess.run(
+            validator, cwd=cwd, env=environment, capture_output=True, text=True,
+            check=False, timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Configuration validator timed out for {label}") from error
+    except OSError as error:
+        raise RuntimeError(f"Cannot start configuration validator for {label}: {error.strerror}") from error
+    if result.returncode != 0:
+        raise ValueError(
+            f"Configuration preflight failed for {label} (exit {result.returncode}). "
+            f"Run notes_sync.cli validate-config from {cwd} with the rendered options."
+        )
+    if result.stdout.strip() != "Configuration is valid.":
+        raise RuntimeError(f"Configuration validator did not confirm success for {label}")
+
+
 def _prepare(project_root: Path, log_dir: Path, staged_dir: Path) -> dict[str, bytes]:
     prepared = {}
     for label in LABELS:
@@ -98,11 +150,7 @@ def _prepare(project_root: Path, log_dir: Path, staged_dir: Path) -> dict[str, b
         config = plistlib.loads(content)
         if not isinstance(config, dict) or config.get("Label") != label:
             raise ValueError(f"Invalid LaunchAgent label in {staged.name}")
-        arguments = config.get("ProgramArguments")
-        if not isinstance(arguments, list) or not arguments or not all(
-            isinstance(argument, str) and argument for argument in arguments
-        ):
-            raise ValueError(f"Invalid ProgramArguments in {staged.name}")
+        _validate_job(label, config)
         prepared[label] = content
     return prepared
 
@@ -212,6 +260,10 @@ def main() -> int:
     except Exception as error:
         print(str(error), file=sys.stderr)
         return 1
+    print(
+        "Both schedules are registered. Check hourly.log and create-diary.log "
+        f"in {args.log_dir.expanduser().resolve()} for RunAtLoad results."
+    )
     return 0
 
 

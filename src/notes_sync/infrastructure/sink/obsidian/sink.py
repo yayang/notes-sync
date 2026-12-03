@@ -5,17 +5,17 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from notes_sync.core.locking import target_lock
+from notes_sync.core.locking import filesystem_lock_path, target_lock
 from notes_sync.core.protocols import DiarySink
 from notes_sync.core.write_policy import is_archived, monotonic_steps
 from notes_sync.infrastructure.sink.formatting import with_steps_summary
 from notes_sync.infrastructure.sink.obsidian.document import (
-    heading_offset,
-    has_time_entries,
+    ObsidianMarkup,
+    find_generated_sections,
     parse_document,
     render_document,
 )
-from notes_sync.infrastructure.sink.obsidian.mapping import DiaryKey, SectionKey
+from notes_sync.infrastructure.sink.obsidian.mapping import DiaryKey
 from notes_sync.infrastructure.sink.obsidian.path_resolver import ObsidianPathResolver
 from notes_sync.models.models import DiarySyncContext
 from notes_sync.models.schema import SyncAction, SyncDecision
@@ -43,10 +43,11 @@ class ObsidianSink(DiarySink[str]):
         file_path = self.path_resolver.get_diary_path(diary_date)
         if file_path.is_symlink():
             raise ValueError("Refusing to replace a diary symlink")
-        metadata, _body = parse_document(data)
+        metadata, body = parse_document(data)
         self._validate_date(metadata, diary_date)
-        with target_lock(str(file_path.resolve())):
+        with target_lock(filesystem_lock_path(file_path)):
             if sync_decision.action == SyncAction.CREATE:
+                find_generated_sections(body)
                 self._create_file(file_path, data)
             elif sync_decision.action == SyncAction.UPDATE:
                 self._update_file(file_path, data, diary_date)
@@ -58,7 +59,7 @@ class ObsidianSink(DiarySink[str]):
         file_path = self.path_resolver.get_diary_path(diary_date)
         if file_path.is_symlink():
             raise ValueError("Refusing to replace a diary symlink")
-        with target_lock(str(file_path.resolve())):
+        with target_lock(filesystem_lock_path(file_path)):
             if not file_path.exists():
                 return False
             original = file_path.read_bytes()
@@ -67,7 +68,9 @@ class ObsidianSink(DiarySink[str]):
             if is_archived(metadata.get(DiaryKey.STATUS)) or DiaryKey.STEPS in metadata:
                 return False
             metadata[DiaryKey.STEPS.value] = monotonic_steps(None, steps)
-            body = self._steps_summary(body, steps, only_existing_numeric=True)
+            sections = find_generated_sections(body)
+            if sections is not None:
+                body = self._steps_summary(body, sections.statistics, steps, only_existing_numeric=True)
             updated = render_document(metadata, body)
             parse_document(updated)
             if self.dry_run:
@@ -100,19 +103,30 @@ class ObsidianSink(DiarySink[str]):
             return
 
         new_metadata, new_body = parse_document(new_content)
-        if has_time_entries(existing_body) and not has_time_entries(new_body):
+        incoming = find_generated_sections(new_body)
+        if incoming is None or incoming.statistics is None:
+            raise ValueError("Generated diary is missing its Statistics heading")
+        source_rows = new_content.legacy_rows if isinstance(new_content, ObsidianMarkup) else ()
+        incoming_rows = (
+            frozenset(new_body[incoming.time_entries].splitlines())
+            if incoming.marked and incoming.time_entries is not None else frozenset()
+        )
+        existing = find_generated_sections(
+            existing_body, preserve_unknown_statistics=incoming.marked,
+            source_rows=source_rows, incoming_rows=incoming_rows,
+        )
+        if existing and existing.has_time_entries(existing_body) and not incoming.has_time_entries(new_body):
             logger.warning("[ObsidianSink] Skip empty time-entry update: %s", file_path.name)
             return
-        stats_offset = heading_offset(existing_body, SectionKey.STATISTICS)
-        manual_body = (
-            existing_body[:stats_offset] if stats_offset is not None else existing_body
-        )
-        if not manual_body.strip():
+        if incoming.marked and existing and existing.opaque_timeline:
+            raise ValueError("Cannot identify generated time entries in legacy diary")
+        before = existing_body[:existing.start] if existing else existing_body
+        after = existing_body[existing.end:] if existing else ""
+        if existing and existing.preserved:
+            after = "\n" + "\n".join(existing.preserved) + "\n" + after
+        if not (before.strip() or after.strip()):
             logger.warning("[ObsidianSink] Skip %s: existing manual body is empty", file_path.name)
             return
-        new_stats = heading_offset(new_body, SectionKey.STATISTICS)
-        if new_stats is None:
-            raise ValueError("Generated diary is missing its Statistics heading")
 
         metadata = {**existing_metadata, **new_metadata}
         # Status belongs to the target, never reset it from a stale source snapshot.
@@ -123,11 +137,13 @@ class ObsidianSink(DiarySink[str]):
         )
         if steps is not None:
             metadata[DiaryKey.STEPS.value] = steps
-        if manual_body and not manual_body.endswith("\n"):
-            manual_body += "\n\n"
-        generated = new_body[new_stats:]
-        generated = self._steps_summary(generated, steps)
-        updated = render_document(metadata, manual_body + generated)
+        if before and not before.endswith("\n"):
+            before += "\n\n"
+        incoming_body = self._steps_summary(new_body[:incoming.end], incoming.statistics, steps)
+        generated = incoming_body[incoming.start:]
+        if after and not generated.endswith("\n"):
+            generated += "\n"
+        updated = render_document(metadata, before + generated + after)
         parse_document(updated)
         if self.dry_run:
             logger.info("[ObsidianSink] Would update %s", file_path.name)
@@ -136,13 +152,15 @@ class ObsidianSink(DiarySink[str]):
         logger.info("[ObsidianSink] Updated %s", file_path.name)
 
     @staticmethod
-    def _steps_summary(body: str, steps: int | None, *, only_existing_numeric: bool = False) -> str:
-        stats = heading_offset(body, SectionKey.STATISTICS)
-        if stats is None:
+    def _steps_summary(
+        body: str, statistics: slice | None, steps: int | None, *, only_existing_numeric: bool = False,
+    ) -> str:
+        if statistics is None:
             return body
-        entries = heading_offset(body[stats:], SectionKey.TIME_ENTRIES)
-        end = stats + entries if entries is not None else len(body)
-        return body[:stats] + with_steps_summary(body[stats:end], steps, only_existing_numeric=only_existing_numeric) + body[end:]
+        summary = with_steps_summary(body[statistics], steps, only_existing_numeric=only_existing_numeric)
+        if summary and not summary.endswith("\n") and statistics.stop < len(body):
+            summary += "\n"
+        return body[:statistics.start] + summary + body[statistics.stop:]
 
     @staticmethod
     def _validate_date(metadata: dict, diary_date: date) -> None:

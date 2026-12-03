@@ -8,7 +8,7 @@ from notes_sync.models.models import Diary, DiaryReport
 def test_steps_enricher_single_entry_flow(tmp_path):
     # 1. Prepare data via source
     steps_file = tmp_path / "health_data.txt"
-    raw_data = "2026-01-02,1989"
+    raw_data = "2026-01-02,1500\n2026-01-02,1989\n2026-01-02,1700\n"
     steps_file.write_text(raw_data)
 
     source = StepsSource(steps_file)
@@ -25,7 +25,7 @@ def test_steps_enricher_single_entry_flow(tmp_path):
     assert mapping[date(2026, 1, 2)].report.steps == 1989
 
 
-def test_steps_enricher_invalid_json(tmp_path):
+def test_steps_enricher_ignores_invalid_csv_sample(tmp_path):
     steps_file = tmp_path / "invalid.csv"
     steps_file.write_text("invalid csv content")
 

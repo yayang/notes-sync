@@ -7,6 +7,7 @@ import argparse
 import sys
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = PROJECT_ROOT / "src"
@@ -23,6 +24,7 @@ from notes_sync.infrastructure.sink.notion.sync_context_source import (
 from notes_sync.infrastructure.sink.notion.sync_context_trans import (
     NotionSyncContextTrans,
 )
+from notes_sync.infrastructure.sources.steps.source import read_step_counts
 from notes_sync.models.models import DiarySyncContext
 from notes_sync.models.schema import SyncAction, SyncDecision
 
@@ -40,34 +42,6 @@ def _parse_args() -> argparse.Namespace:
         help="Actually write to Notion. Default is dry-run.",
     )
     return parser.parse_args()
-
-
-def _load_steps(path: Path) -> dict[date, int]:
-    if not path.exists():
-        raise FileNotFoundError(f"Steps file not found: {path}")
-
-    mapping: dict[date, int] = {}
-    for lineno, raw_line in enumerate(path.read_text().splitlines(), start=1):
-        line = raw_line.strip()
-        if not line:
-            continue
-
-        parts = line.split(",")
-        if len(parts) != 2:
-            raise ValueError(f"Invalid format at line {lineno}: {raw_line}")
-
-        day = date.fromisoformat(parts[0])
-        steps = int(parts[1])
-        if steps < 0:
-            raise ValueError(f"Negative steps at line {lineno}")
-        if day in mapping:
-            raise ValueError(f"Duplicate date at line {lineno}: {day.isoformat()}")
-        mapping[day] = steps
-
-    if not mapping:
-        raise ValueError("Steps file is empty.")
-
-    return mapping
 
 
 def _slice_steps(
@@ -89,14 +63,17 @@ def _slice_steps(
     }
 
 
-def _fetch_notion_context(start_date: date, end_date: date) -> dict[date, DiarySyncContext]:
+def _fetch_notion_context(
+    start_date: date, end_date: date,
+) -> tuple[list[Any], dict[date, DiarySyncContext]]:
     settings = get_settings()
     raw_data = NotionSyncContextSource(
         token=settings.NOTION_TOKEN,
         database_id=settings.NOTION_DATABASE_ID,
         retry=settings.retry,
+        data_source_id=settings.NOTION_DATA_SOURCE_ID,
     ).fetch_raw_data(start_date, end_date)
-    return NotionSyncContextTrans().to_context(raw_data)
+    return raw_data, NotionSyncContextTrans().to_context(raw_data)
 
 
 def _print_plan(
@@ -137,11 +114,20 @@ def _print_plan(
     return missing, updates
 
 
-def _apply_updates(updates: list[tuple[date, int, int | None, str]]) -> None:
+def _apply_updates(
+    updates: list[tuple[date, int, int | None, str]],
+    *,
+    observed: tuple[list[Any], list[date]] | None = None,
+) -> None:
     settings = get_settings()
     sink = NotionSink(
-        settings.NOTION_TOKEN, settings.NOTION_DATABASE_ID, retry=settings.retry
+        settings.NOTION_TOKEN, settings.NOTION_DATABASE_ID,
+        retry=settings.retry, data_source_id=settings.NOTION_DATA_SOURCE_ID,
     )
+    raw_data, observed_days = observed or ([], [])
+    # Skipped dates write nothing, so keep the step bound their read has proved.
+    for day in observed_days:
+        sink.observe_context(day, raw_data)
     sync_decision = SyncDecision(action=SyncAction.UPDATE)
 
     for day, target, _current, remote_id in updates:
@@ -156,7 +142,7 @@ def _apply_updates(updates: list[tuple[date, int, int | None, str]]) -> None:
 
 def main() -> int:
     args = _parse_args()
-    all_steps = _load_steps(args.steps_file)
+    all_steps = read_step_counts(args.steps_file)
     target_steps = _slice_steps(all_steps, args.start_date, args.end_date)
     if not target_steps:
         raise ValueError("No dates left after range filtering.")
@@ -165,14 +151,14 @@ def main() -> int:
     end_date = max(target_steps)
     print(f"range={start_date.isoformat()}..{end_date.isoformat()}")
 
-    notion_contexts = _fetch_notion_context(start_date, end_date)
+    raw_data, notion_contexts = _fetch_notion_context(start_date, end_date)
     _missing, updates = _print_plan(target_steps, notion_contexts)
 
     if not args.apply:
         print("dry-run only; pass --apply to write changes.")
         return 0
 
-    _apply_updates(updates)
+    _apply_updates(updates, observed=(raw_data, sorted(target_steps)))
     return 0
 
 

@@ -1,4 +1,6 @@
 import logging
+import os
+import stat
 import sys
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
@@ -22,8 +24,40 @@ class ProcessSafeRotatingFileHandler(RotatingFileHandler):
             self.handleError(record)
 
 
-def setup_logging(config: LogConfig):
+def validate_log_path(file_path: str) -> Path:
+    """Check a log destination without opening the file or creating directories."""
+    path = Path(os.path.abspath(file_path))
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        # Opening can create the target of a leaf symlink. Logging only creates
+        # parents in the configured path, so the target directory must exist.
+        parents = (path.resolve().parent,) if path.is_symlink() else path.parents
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"Log path must be a regular file: {path}")
+        if not os.access(path, os.W_OK):
+            raise PermissionError(f"Log file is not writable: {path}")
+        return path
+
+    for parent in parents:
+        try:
+            mode = parent.stat().st_mode
+        except FileNotFoundError:
+            if parent.is_symlink():
+                raise ValueError(f"Log directory is a broken symlink: {parent}")
+            continue
+        if not stat.S_ISDIR(mode):
+            raise ValueError(f"Log parent must be a directory: {parent}")
+        if not os.access(parent, os.W_OK | os.X_OK):
+            raise PermissionError(f"Log parent directory is not writable: {parent}")
+        return path
+    raise FileNotFoundError(f"No existing directory for log path: {path}")
+
+
+def setup_logging(config: LogConfig) -> None:
     """配置日志: 控制台输出 + 文件轮转"""
+    path = validate_log_path(config.file_path)
     formatter = logging.Formatter(
         "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     )
@@ -34,9 +68,9 @@ def setup_logging(config: LogConfig):
     _reset_handlers(root_logger)
 
     # 2. File Handler (Rotating)
-    Path(config.file_path).parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     file_handler = ProcessSafeRotatingFileHandler(
-        config.file_path,
+        path,
         maxBytes=config.max_bytes,
         backupCount=config.backup_count,
         encoding="utf-8",

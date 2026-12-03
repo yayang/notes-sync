@@ -1,9 +1,39 @@
-from datetime import date
+import logging
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from notes_sync.config.settings import RetryConfig
 from notes_sync.core.protocols import DiarySource
+
+
+logger = logging.getLogger(__name__)
+
+
+def read_step_counts(path: Path, *, strict: bool = True) -> dict[date, int]:
+    """Read daily cumulative samples, retaining the highest count for each date."""
+    counts: dict[date, int] = {}
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            raw_day, raw_steps = line.split(",")
+            day = date.fromisoformat(raw_day.strip())
+            steps = int(raw_steps)
+        except ValueError as error:
+            if strict:
+                raise ValueError(f"Invalid steps format at line {lineno}") from error
+            logger.warning("Ignoring invalid steps sample at line %s", lineno)
+            continue
+        if steps < 0:
+            if strict:
+                raise ValueError(f"Negative steps at line {lineno}")
+            logger.warning("Ignoring negative steps at line %s", lineno)
+            continue
+        counts[day] = max(counts.get(day, 0), steps)
+    if strict and not counts:
+        raise ValueError("Steps file is empty.")
+    return counts
 
 
 class StepsSource(DiarySource):
@@ -12,46 +42,20 @@ class StepsSource(DiarySource):
         self.steps_file = steps_file
 
     def _do_fetch(self, start_date: date, end_date: date) -> list[Any]:
-        """Reads steps data from a pure text file.
-        Format expected:
-        2025-12-29,288
-        2025-12-30,181
-        2025-12-31,5003
-        2026-01-01,4665
-        2026-01-02,4934
-        2026-01-03,461
-        2026-01-04,363
-        2026-01-05,4098
-        """
-        if self.steps_file is None or not self.steps_file.exists():
+        if self.steps_file is None:
             return []
-
         try:
-            lines = self.steps_file.read_text().splitlines()
-            entries = []
-
-            for line in lines:
-                parts = line.strip().split(",")
-                if len(parts) == 2:
-                    date_str, steps_str = parts
-                    try:
-                        step_val = int(steps_str)
-                        entries.append({"date": date_str, "steps": step_val})
-                    except ValueError:
-                        continue
-
-            start_str = start_date.strftime("%Y-%m-%d")
-            end_str = end_date.strftime("%Y-%m-%d")
-
-            result = []
-            for entry in entries:
-                entry_date = entry.get("date")
-                if not entry_date or type(entry_date) is not str:
-                    continue
-                if start_str <= entry_date <= end_str:
-                    result.append(entry)
-
-            return result
-
-        except Exception:
+            counts = read_step_counts(self.steps_file, strict=False)
+        except FileNotFoundError:
             return []
+        except (OSError, UnicodeError) as error:
+            logger.warning("Cannot read optional steps file: %s", type(error).__name__)
+            return []
+
+        start = start_date.date() if isinstance(start_date, datetime) else start_date
+        end = end_date.date() if isinstance(end_date, datetime) else end_date
+        return [
+            {"date": day.isoformat(), "steps": count}
+            for day, count in counts.items()
+            if start <= day <= end
+        ]

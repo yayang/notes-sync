@@ -1,8 +1,50 @@
 from datetime import date, datetime, timedelta, timezone
+from math import isfinite
 from typing import Any
 
 from notes_sync.core.protocols import DiarySourceTransformer
 from notes_sync.models.models import Diary, TimeEntry
+
+
+def _parse_timestamp(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("Toggl timestamp must be text")
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("Invalid Toggl timestamp") from error
+    if result.tzinfo is None:
+        raise ValueError("Toggl timestamps must include a timezone")
+    return result.astimezone(timezone.utc)
+
+
+def entry_bounds(entry: dict[str, Any]) -> tuple[datetime, datetime | None]:
+    """Return UTC bounds. Only an explicit running timer has no end."""
+    start = _parse_timestamp(entry.get("start"))
+    duration = entry.get("duration")
+    if duration is not None and (
+        isinstance(duration, bool)
+        or not isinstance(duration, (int, float))
+        or (isinstance(duration, float) and not isfinite(duration))
+    ):
+        raise ValueError("Toggl duration must be a finite number")
+
+    if entry.get("stop") is not None:
+        end = _parse_timestamp(entry["stop"])
+        if duration is not None and duration < 0:
+            raise ValueError("Toggl entry has both a stop and a running duration")
+    else:
+        if duration is None:
+            raise ValueError("Toggl entry is missing both stop and duration")
+        if duration < 0:
+            return start, None
+        try:
+            end = start + timedelta(seconds=duration)
+        except OverflowError as error:
+            raise ValueError("Toggl duration exceeds the supported date range") from error
+    if end < start:
+        raise ValueError("Toggl entry ends before it starts")
+    return start, end
 
 
 class TogglSourceTransformer(DiarySourceTransformer):
@@ -11,32 +53,14 @@ class TogglSourceTransformer(DiarySourceTransformer):
         diary_map: dict[date, Diary] = {}
 
         for entry in raw_data:
-            duration = entry.get("duration")
-            if duration is not None and not isinstance(duration, (int, float)):
-                raise ValueError("Toggl duration must be numeric")
-            if not entry.get("stop") and (duration is None or duration <= 0):
-                # An active timer is not yet a completed interval.
+            start, end = entry_bounds(entry)
+            if end is None or end == start:
                 continue
-            # Parse UTC times and convert to local timezone
-            start_dt = datetime.fromisoformat(
-                entry["start"].replace("Z", "+00:00")
-            ).astimezone()
-            end_dt = (
-                datetime.fromisoformat(
-                    entry["stop"].replace("Z", "+00:00")
-                ).astimezone()
-                if entry.get("stop")
-                else (start_dt.astimezone(timezone.utc) + timedelta(seconds=float(duration or 0))).astimezone()
-            )
-            if end_dt <= start_dt:
-                if end_dt == start_dt:
-                    continue
-                raise ValueError("Toggl entry ends before it starts")
 
             base_entry = TimeEntry(
-                start=start_dt,
-                end=end_dt,
-                duration=int((end_dt.astimezone(timezone.utc) - start_dt.astimezone(timezone.utc)).total_seconds()),
+                start=start.astimezone(),
+                end=end.astimezone(),
+                duration=int((end - start).total_seconds()),
                 content=entry.get("description", "No Description"),
                 category=entry.get("client_name", "No Client"),
                 sub_category=entry.get("project_name", "No Project"),

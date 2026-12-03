@@ -11,6 +11,7 @@
 
 - [复制 Journal 模板](https://mysterious-dive-fb9.notion.site/Notes-Sync-Journal-Template-3ae15d9eb4a880c98bcfd7710588856e?source=copy_link)。
 - 按照 [Integration 授权说明](https://developers.notion.com/guides/get-started/authorization) 完成授权，再将 token 和 database ID 保存到 `.env`。
+- 如果数据库包含多个数据源, 在 **Manage data sources** 复制日记数据源 ID, 将其设为 `NOTION_DATA_SOURCE_ID`, 并保留父数据库的 `NOTION_DATABASE_ID`。如果日记使用 Notion 原生 **Status** 属性, 请为新建日记配置 `current` 选项, 并用 `archived` 保护已有日记。
 
 ## Obsidian
 

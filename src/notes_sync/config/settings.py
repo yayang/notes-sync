@@ -2,6 +2,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 from typing import Optional
+from uuid import UUID
 
 from datetime import date
 
@@ -38,6 +39,7 @@ class GlobalSettings(BaseSettings):
     TOGGL_API_TOKEN: str
     NOTION_TOKEN: str
     NOTION_DATABASE_ID: str
+    NOTION_DATA_SOURCE_ID: str | None = None
 
     # Paths (Default values, scan from env first)
     # Default to None to allow Optional behavior or Pydantic validation
@@ -70,6 +72,16 @@ class GlobalSettings(BaseSettings):
     def validate_earliest_date(cls, value: str) -> str:
         date.fromisoformat(value)
         return value
+
+    @field_validator("NOTION_DATA_SOURCE_ID")
+    @classmethod
+    def validate_notion_data_source(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        try:
+            return str(UUID(value.strip()))
+        except ValueError as error:
+            raise ValueError("Notion data source ID must be a UUID") from error
 
 
 @lru_cache()

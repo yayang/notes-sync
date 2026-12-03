@@ -83,10 +83,16 @@ SOURCE_FACTORY = {SourceName.TOGGL: _create_toggl_source}
 
 
 def _create_notion_sink(s: GlobalSettings) -> SinkProvider:
-    context_source = NotionSyncContextSource(s.NOTION_TOKEN, s.NOTION_DATABASE_ID, retry=s.retry)
+    context_source = NotionSyncContextSource(
+        s.NOTION_TOKEN, s.NOTION_DATABASE_ID,
+        retry=s.retry, data_source_id=s.NOTION_DATA_SOURCE_ID,
+    )
     return SinkProvider(
         SinkName.NOTION,
-        NotionSink(s.NOTION_TOKEN, s.NOTION_DATABASE_ID, dry_run=s.DRY_RUN, retry=s.retry, context_source=context_source),
+        NotionSink(
+            s.NOTION_TOKEN, s.NOTION_DATABASE_ID, dry_run=s.DRY_RUN, retry=s.retry,
+            context_source=context_source, data_source_id=s.NOTION_DATA_SOURCE_ID,
+        ),
         NotionDiaryTrans(),
         context_source,
         NotionSyncContextTrans(),

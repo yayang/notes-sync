@@ -102,7 +102,7 @@ class ReportsAPI:
     def post(self, url, **kwargs):
         self.calls.append(("POST", url, kwargs))
         body = kwargs["json"]
-        assert body["user_ids"] == [42]
+        assert body["user_ids"] == [self.me["id"]]
         assert body["grouped"] is False
         assert body["enrich_response"] is True
         assert body["rounding"] == 0
@@ -110,7 +110,7 @@ class ReportsAPI:
         assert 0 < (end-start).days < 365
         if self.pages:
             return self.pages.pop(0)
-        return response([report_row(entry) for entry in self.entries])
+        return response([report_row(entry, self.me["id"]) for entry in self.entries])
 
     @property
     def reports(self):
@@ -138,6 +138,47 @@ def test_toggl_source_fetch_raw_data(monkeypatch):
     assert all(kwargs["timeout"] == (5, 30) for _, _, kwargs in api.calls)
 
 
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [
+        (raw_entry(2, stop=None, duration=None), "missing both stop and duration"),
+        (raw_entry(2, stop=None, duration=True), "finite number"),
+        (raw_entry(2, stop=None, duration=float("nan")), "finite number"),
+        (raw_entry(2, duration=-1), "both a stop and a running duration"),
+        (raw_entry(2, stop=""), "Invalid Toggl timestamp"),
+    ],
+)
+def test_mixed_page_with_invalid_interval_fails_closed(monkeypatch, entry, error):
+    ReportsAPI(monkeypatch, [raw_entry(), entry])
+
+    with pytest.raises(ValueError, match=error):
+        make_source().fetch_raw_data(date(2025, 1, 1), date(2025, 1, 1))
+
+
+def test_reports_distinguishes_running_zero_and_duration_only_entries(monkeypatch):
+    api = ReportsAPI(monkeypatch)
+    duration_only = report_row(raw_entry(4, stop=None, duration=None))
+    duration_only["time_entries"][0]["duration"] = 60
+    api.pages = [response([
+        report_row(raw_entry()),
+        report_row(raw_entry(2, stop=None, duration=-1)),
+        report_row(raw_entry(3, stop=None, duration=0)),
+        duration_only,
+    ])]
+
+    result = make_source().fetch_raw_data(date(2025, 1, 1), date(2025, 1, 1))
+
+    assert [(entry["id"], entry["duration"]) for entry in result] == [(1, 3600), (4, 60)]
+
+
+def test_reports_row_with_no_intervals_cannot_hide_a_partial_snapshot(monkeypatch):
+    api = ReportsAPI(monkeypatch)
+    api.pages = [response([report_row(raw_entry()), {"user_id": 42, "time_entries": []}])]
+
+    with pytest.raises(ValueError, match="row must contain time_entries"):
+        make_source().fetch_raw_data(date(2025, 1, 1), date(2025, 1, 1))
+
+
 def test_toggl_source_enrichment_with_str_normalization(monkeypatch):
     entries = [raw_entry(1001, project_id=101), raw_entry("entry_2", project_id="proj_102")]
     api = ReportsAPI(monkeypatch, entries)
@@ -151,6 +192,94 @@ def test_toggl_source_enrichment_with_str_normalization(monkeypatch):
     assert data[0]["client_name"] == "Work Client"
     assert data[1]["project_name"] == "Project Beta"
     assert len(api.calls) == 6  # metadata refreshed once
+
+
+def test_known_project_and_client_refresh_after_cache_expiry(monkeypatch, tmp_path):
+    api = ReportsAPI(monkeypatch, [raw_entry(project_id=101)])
+    day = date(2025, 1, 1)
+    clock = Mock(return_value=10_000)
+    monkeypatch.setattr("notes_sync.infrastructure.sources.toggl.source.time", clock)
+    api.clients = [{"id": 201, "name": "Old client"}, {"id": 202, "name": "Other client"}]
+    api.projects = [{"id": 101, "name": "💤 Sleep", "client_id": 201}]
+    before = make_source(cache_dir=tmp_path).fetch_raw_data(day, day)[0]
+
+    api.clients[1]["name"] = "Renamed client"
+    api.projects[0].update(name="💻 Develop", client_id=202)
+    clock.return_value = 13_599
+    cached = make_source(cache_dir=tmp_path).fetch_raw_data(day, day)[0]
+    assert (cached["project_name"], cached["client_name"]) == ("💤 Sleep", "Old client")
+    assert cached == before
+    assert len([url for _, url, _ in api.calls if url.endswith(("/clients", "/projects"))]) == 2
+
+    clock.return_value = 13_600
+    refreshed = make_source(cache_dir=tmp_path).fetch_raw_data(day, day)[0]
+    assert (refreshed["project_name"], refreshed["client_name"]) == ("💻 Develop", "Renamed client")
+    assert len([url for _, url, _ in api.calls if url.endswith(("/clients", "/projects"))]) == 4
+
+
+@pytest.mark.parametrize("scope_change", ["user", "workspace"])
+def test_fresh_metadata_cache_cannot_cross_toggl_scope(monkeypatch, tmp_path, scope_change):
+    api = ReportsAPI(monkeypatch, [raw_entry(project_id=101)])
+    day = date(2025, 1, 1)
+    api.projects = [{"id": 101, "name": "Old scope"}]
+    make_source(cache_dir=tmp_path).fetch_raw_data(day, day)
+
+    if scope_change == "user":
+        api.me["id"] = 43
+    else:
+        api.workspaces = [{"id": 8}]
+    api.projects[0]["name"] = "New scope"
+
+    fresh = make_source(cache_dir=tmp_path).fetch_raw_data(day, day)[0]
+    assert fresh["project_name"] == "New scope"
+
+
+def test_legacy_cache_refreshes_only_on_first_relevant_read(monkeypatch, tmp_path):
+    path = tmp_path / "toggl_metadata.json"
+    legacy = {"projects": {"101": {"name": "Legacy", "client_id": None}}, "clients": {}}
+    path.write_text(json.dumps(legacy))
+    api = ReportsAPI(monkeypatch, [raw_entry()])
+    source = make_source(cache_dir=tmp_path)
+    day = date(2025, 1, 1)
+
+    source.fetch_raw_data(day, day)
+    assert len(api.calls) == 4
+    assert json.loads(path.read_text()) == legacy
+
+    api.entries = [raw_entry(project_id=101)]
+    api.projects = [{"id": 101, "name": "Current"}]
+    assert source.fetch_raw_data(day, day)[0]["project_name"] == "Current"
+    assert json.loads(path.read_text())["user_id"] == 42
+
+
+def test_failed_mandatory_refresh_neither_reuses_stale_data_nor_publishes_half_cache(
+    monkeypatch, tmp_path
+):
+    api = ReportsAPI(monkeypatch, [raw_entry(project_id=101)])
+    api.projects = [{"id": 101, "name": "Project", "client_id": 201}]
+    api.clients = [{"id": 201, "name": "Old client"}]
+    day = date(2025, 1, 1)
+    cache_dir = tmp_path / "cache"
+    clock = Mock(return_value=10_000)
+    monkeypatch.setattr("notes_sync.infrastructure.sources.toggl.source.time", clock)
+    make_source(cache_dir=cache_dir).fetch_raw_data(day, day)
+    path = cache_dir / "toggl_metadata.json"
+    original = path.read_bytes()
+
+    clock.return_value = 13_600
+    api.clients[0]["name"] = "Refreshed client"
+    original_get = api.get
+
+    def fail_projects(url, **kwargs):
+        if url.endswith("/projects"):
+            return response({}, status=503)
+        return original_get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", fail_projects)
+    with pytest.raises(requests.HTTPError):
+        make_source(cache_dir=cache_dir).fetch_raw_data(day, day)
+    assert path.read_bytes() == original
+    assert list(cache_dir.iterdir()) == [path]
 
 
 def test_short_page_still_follows_all_official_cursor_headers(monkeypatch):

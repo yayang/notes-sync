@@ -68,6 +68,13 @@ class DiarySink(ABC, Generic[T]):
         """负责 I/O: 将格式化后的数据保存到文件或调用API"""
         pass
 
+    def observe_context(self, diary_date: date, raw_data: list[Any]) -> None:
+        """Keep protection evidence seen by a context read, even if no write follows.
+
+        Callers invoke this before any early skip. It must not change business data.
+        """
+        return None
+
 
 # SyncContext
 class DiarySyncContextSource(DiarySource):

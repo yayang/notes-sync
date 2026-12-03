@@ -1,8 +1,13 @@
+import json
 import os
 import select
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+from notes_sync.infrastructure.sink.obsidian.path_resolver import ObsidianPathResolver
 
 
 def _environment(tmp_path, name):
@@ -70,3 +75,140 @@ else:
         holder.communicate('x', timeout=8)
     assert holder.returncode == 0
     assert 'LAST-HOLDER-MARKER' in log.read_text()
+
+
+@pytest.mark.parametrize("overlap", ["database", "journal_symlink", "month_symlink", "vault_case"])
+def test_overlapping_cli_runs_serialize_source_reads_and_writes(tmp_path, overlap):
+    from datetime import date
+
+    script = """
+import json
+import sys
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from notes_sync.cli import app
+from notes_sync.core.locking import target_lock
+from notes_sync.infrastructure.sources.toggl.mock_source import TogglMockSource
+
+role, config, notion_path = sys.argv[1:]
+notion_file = Path(notion_path)
+original_fetch = TogglMockSource._do_fetch
+client = httpx.Client
+
+def fetch(source, start, end):
+    rows = original_fetch(source, start, end)
+    for row in rows:
+        row["description"] = f"{role}-snapshot"
+    print("source-read", flush=True)
+    if role == "old":
+        sys.stdin.read(1)
+    return rows
+
+def notion(request):
+    page = json.loads(notion_file.read_text()) if notion_file.exists() else None
+    if request.method == "GET":
+        return httpx.Response(200, json={"properties": {"Status": {"type": "select"}}})
+    if request.url.path.endswith("/query"):
+        return httpx.Response(200, json={"results": [page] if page else [], "has_more": False})
+    if page is None:
+        page = {"id": "one-page", "properties": {}}
+    page["properties"].update(json.loads(request.content)["properties"])
+    notion_file.write_text(json.dumps(page))
+    return httpx.Response(200, json=page)
+
+def weather(url, **kwargs):
+    return httpx.Response(200, json={}, request=httpx.Request("GET", url))
+
+with patch.object(TogglMockSource, "_do_fetch", fetch), \\
+     patch("httpx.Client", lambda: client(transport=httpx.MockTransport(notion))), \\
+     patch("httpx.get", weather), \\
+     patch("notes_sync.main.target_lock", lambda key: target_lock(key, timeout=0.2)):
+    app(["run", "--config", config])
+"""
+
+    def command(role, config):
+        return [sys.executable, "-c", script, role, str(config), str(notion)]
+
+    env = _environment(tmp_path, "tmp")
+    env["NOTES_SYNC_LOCK_DIR"] = str(tmp_path / "locks")
+    notion = tmp_path / "notion.json"
+    day = date.today()
+    old_vault, new_vault = tmp_path / "old", tmp_path / "new"
+    if overlap == "journal_symlink":
+        journal = tmp_path / "shared-journal"
+        journal.mkdir()
+        for vault in (old_vault, new_vault):
+            vault.mkdir()
+            (vault / "70_Journal").symlink_to(journal, target_is_directory=True)
+    if overlap == "month_symlink":
+        month = tmp_path / "shared-month"
+        month.mkdir()
+        for vault in (old_vault, new_vault):
+            year = vault / "70_Journal" / str(day.year)
+            year.mkdir(parents=True)
+            (year / f"{day.month:02d}").symlink_to(month, target_is_directory=True)
+    if overlap == "vault_case":
+        old_vault, new_vault = tmp_path / "SharedVault", tmp_path / "sharedvault"
+        old_vault.mkdir()
+        if not new_vault.exists():
+            pytest.skip("The test volume is case-sensitive")
+
+    new_database = "SAMEDB" if overlap == "database" else "diff-db"
+    configs = []
+    for role, database, vault in (
+        ("old", "same-db", old_vault),
+        ("new", new_database, new_vault),
+    ):
+        config = tmp_path / f"{role}.json"
+        config.write_text(json.dumps({
+            "USE_MOCK_SOURCE": True,
+            "NOTION_DATABASE_ID": database,
+            "OBSIDIAN_VAULT_PATH": str(vault),
+            "EARLIEST_SYNC_DATE": day.isoformat(),
+        }))
+        configs.append(config)
+
+    with subprocess.Popen(
+        command("old", configs[0]), env=env, cwd=tmp_path,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as holder:
+        try:
+            assert holder.stdout is not None
+            assert select.select([holder.stdout], [], [], 8)[0]
+            assert holder.stdout.readline().strip() == "source-read"
+            blocked = subprocess.run(
+                command("new", configs[1]), env=env, cwd=tmp_path,
+                capture_output=True, text=True, timeout=8,
+            )
+            assert blocked.returncode == 1, blocked.stderr
+            assert "source-read" not in blocked.stdout
+            assert not notion.exists()
+        finally:
+            holder_stdout, holder_stderr = holder.communicate("x", timeout=8)
+        assert holder.returncode == 0, holder_stdout + holder_stderr
+
+    newer = subprocess.run(
+        command("new", configs[1]), env=env, cwd=tmp_path,
+        capture_output=True, text=True, timeout=8,
+    )
+    assert newer.returncode == 0, newer.stderr
+    timeline = json.loads(notion.read_text())["properties"]["Time Entries"]["rich_text"]
+    assert "new-snapshot" in timeline[0]["text"]["content"]
+    assert "old-snapshot" not in timeline[0]["text"]["content"]
+    diary = ObsidianPathResolver(new_vault).get_diary_path(day)
+    assert "new-snapshot" in diary.read_text()
+
+
+def test_month_directory_scope_includes_both_window_edges(tmp_path):
+    from datetime import date
+
+    paths = ObsidianPathResolver(tmp_path).iter_month_paths(date(2025, 12, 31), date(2026, 2, 1))
+    assert [path.relative_to(tmp_path).as_posix() for path in paths] == [
+        "70_Journal/2025/12",
+        "70_Journal/2026/01",
+        "70_Journal/2026/02",
+    ]

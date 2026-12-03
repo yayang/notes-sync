@@ -100,7 +100,7 @@ def test_sleep_enricher_getup_only_no_sleep():
     assert today_diary.report.sleep.linger_time is None
 
 
-def test_sleep_enricher_sleep_only_no_getup():
+def test_sleep_end_is_used_when_there_is_no_explicit_getup():
     """没起床, 有 sleep"""
     mock_source = MagicMock()
     mock_trans = MagicMock()
@@ -126,8 +126,8 @@ def test_sleep_enricher_sleep_only_no_getup():
     enricher.enrich(mapping, start=today, end=today)
 
     assert today_diary.report.sleep.bed_time == "01:00"
-    assert today_diary.report.sleep.wake_time is None
-    assert today_diary.report.sleep.wake_status == "bad_sleep"
+    assert today_diary.report.sleep.wake_time == "07:00"
+    assert today_diary.report.sleep.wake_status == "on_time"
     assert today_diary.report.sleep.linger_time is None
 
 

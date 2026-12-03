@@ -11,6 +11,7 @@
 
 - [Duplicate the Journal template](https://mysterious-dive-fb9.notion.site/Notes-Sync-Journal-Template-3ae15d9eb4a880c98bcfd7710588856e?source=copy_link).
 - Follow the [Integration authorization guide](https://developers.notion.com/guides/get-started/authorization), then store the token and database ID in `.env`.
+- For a database with multiple data sources, also set `NOTION_DATA_SOURCE_ID` to the Journal source ID from **Manage data sources**. Keep `NOTION_DATABASE_ID` set to its parent database. If the Journal uses Notion's native **Status** property, add the `current` option for new diaries and use `archived` to protect existing diaries.
 
 ## Obsidian
 

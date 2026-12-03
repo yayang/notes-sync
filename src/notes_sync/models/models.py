@@ -39,8 +39,8 @@ class WeatherReport(BaseModel):
     temp_high: int
     temp_low: int
     weather: WeatherStatus = WeatherStatus.UNDEFINED
-    air_quality: int = 0
-    pm25: int = 0
+    air_quality: int | None = None
+    pm25: int | None = None
 
 
 class CategoryReport(BaseModel):

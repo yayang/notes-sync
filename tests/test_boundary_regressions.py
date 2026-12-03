@@ -39,10 +39,10 @@ def test_statistics_heading_in_comment_preserves_manual_records(tmp_path, openin
     sink = ObsidianSink(tmp_path)
     path = sink.path_resolver.get_diary_path(DAY)
     path.parent.mkdir(parents=True)
-    path.write_text(f'---\ndate: 2026-01-01\n---\n## 📝 记录\n{opening}\n## 📊 Statistics\n{closing}\nKEEP_MANUAL\n## 📊 Statistics\nold\n')
+    path.write_text(f'---\ndate: 2026-01-01\n---\n## 📝 记录\n{opening}\n## 📊 Statistics\n{closing}\nKEEP_MANUAL\n## 📊 Statistics\n🎯 专注(1.0h)\n')
     sink.sink_data(DAY, generated(), DiarySyncContext(), SyncDecision(action=SyncAction.UPDATE))
     assert 'KEEP_MANUAL' in path.read_text()
-    assert '\nold\n' not in path.read_text()
+    assert '🎯 专注(1.0h)' not in path.read_text()
 
 
 def test_fence_info_containing_comment_does_not_expose_example_headings(tmp_path):
@@ -99,7 +99,7 @@ def test_notion_history_preserves_unmanaged_rich_text(tmp_path, monkeypatch, for
 
     monkeypatch.setattr(httpx, 'Client', lambda: client(transport=httpx.MockTransport(serve)))
     steps = tmp_path / 'steps.txt'
-    steps.write_text('2026-01-01,3000\n')
+    steps.write_text('2026-01-01,2500\n2026-01-01,3000\n2026-01-01,2700\n')
     monkeypatch.setattr('sys.argv', ['patch_notion_steps_history', str(steps), '--apply'])
     assert history.main() == 0
     assert page['properties']['Steps']['number'] == 3000
@@ -152,3 +152,25 @@ def test_history_rejects_invalid_batch_before_any_apply(tmp_path, monkeypatch, m
     monkeypatch.setattr('sys.argv', [module_name, str(steps), '--apply'])
     with pytest.raises(ValueError, match='Negative steps'):
         module.main()
+
+
+def test_obsidian_history_accepts_daily_shortcut_samples(tmp_path, monkeypatch):
+    from scripts import patch_obsidian_steps_history as history
+    from notes_sync.config.settings import get_settings
+
+    path = ObsidianSink(get_settings().OBSIDIAN_VAULT_PATH).path_resolver.get_diary_path(DAY)
+    path.parent.mkdir(parents=True)
+    original = '---\ndate: 2026-01-01\n---\n# manual\n'
+    path.write_text(original)
+    samples = tmp_path / "health_data.txt"
+    samples.write_text('2026-01-01,2000\n2026-01-01,3500\n2026-01-01,2500\n')
+
+    monkeypatch.setattr('sys.argv', ['patch_obsidian_steps_history', str(samples)])
+    assert history.main() == 0
+    assert path.read_text() == original
+
+    monkeypatch.setattr('sys.argv', ['patch_obsidian_steps_history', str(samples), '--apply'])
+    assert history.main() == 0
+    metadata, body = parse_document(path.read_text())
+    assert metadata['steps'] == 3500
+    assert body == "# manual\n"

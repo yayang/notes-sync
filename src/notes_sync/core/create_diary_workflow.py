@@ -43,6 +43,8 @@ class CreateDiaryWorkflow:
         context = contexts.get(diary_date) or DiarySyncContext()
         if context.error:
             raise ValueError(context.error)
+        # An existing page skips creation, but its protection evidence must persist.
+        provider.sink.observe_context(diary_date, raw_contexts)
         if context.remote_id:
             logger.info("[%s] Diary already exists for %s", provider.name, diary_date)
             return

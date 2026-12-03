@@ -38,11 +38,14 @@ class SleepEnricher(DiaryEnricher):
 
             self._process_sleep(diary, prev_diary)
             if getup_entry:
-                self._process_getup(diary, getup_entry)
+                self.__apply_getup(diary, getup_entry.start)
                 self._process_linger(diary, getup_entry)
             else:
-                # 没起床：状态设为 BAD_SLEEP
-                diary.report.sleep.wake_status = SleepStatus.BAD_SLEEP
+                wake_time = self.__infer_wake_time(diary)
+                if wake_time is None:
+                    diary.report.sleep.wake_status = SleepStatus.BAD_SLEEP
+                else:
+                    self.__apply_getup(diary, wake_time)
 
             prev_diary = diary
 
@@ -56,8 +59,15 @@ class SleepEnricher(DiaryEnricher):
             # 没入睡：状态设为 BAD_SLEEP
             diary.report.sleep.bed_status = SleepStatus.BAD_SLEEP
 
-    def _process_getup(self, diary: Diary, getup_entry: TimeEntry):
-        self.__apply_getup(diary, getup_entry.start)
+    def __infer_wake_time(self, diary: Diary) -> datetime | None:
+        day = diary.date.date()
+        for entry in diary.time_entries:
+            if entry.start.hour >= self.settings.latest_sleep_hour:
+                break
+            # A split at the next date's boundary marks a continuing interval.
+            if entry.sub_category == self.settings.category and entry.end.date() == day:
+                return entry.end
+        return None
 
     def _process_linger(self, diary: Diary, getup_entry: TimeEntry):
         sleep_before_getup_entry = self.__find_linger(diary, getup_entry.start)

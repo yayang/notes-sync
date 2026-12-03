@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date
 
 from notes_sync.core.protocols import DiaryEnricher, DiarySource
 from notes_sync.models.models import Diary
@@ -9,12 +9,7 @@ class StepsEnricher(DiaryEnricher):
         self.source = source
 
     def enrich(self, mapping: dict[date, Diary], start: date, end: date) -> None:
-        # Convert date to datetime for protocol compatibility
-        start_dt = datetime.combine(start, datetime.min.time())
-        end_dt = datetime.combine(end, datetime.max.time())
-
-        # Delegate I/O to source
-        entries = self.source.fetch_raw_data(start_dt, end_dt)
+        entries = self.source.fetch_raw_data(start, end)
 
         for entry in entries:
             date_str = entry.get("date")

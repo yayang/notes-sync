@@ -2,8 +2,10 @@ import io
 import logging
 from logging.handlers import RotatingFileHandler
 
+import pytest
+
 from notes_sync.config.settings import LogConfig
-from notes_sync.core.logger import setup_logging
+from notes_sync.core.logger import setup_logging, validate_log_path
 
 
 class _FakeTty(io.StringIO):
@@ -40,3 +42,22 @@ def test_setup_logging_skips_console_handler_for_non_tty(tmp_path, monkeypatch):
     handlers = logging.getLogger().handlers
     assert len(handlers) == 1
     assert isinstance(handlers[0], RotatingFileHandler)
+
+
+def test_setup_logging_rejects_directory_without_replacing_handlers(tmp_path):
+    original_handlers = logging.getLogger().handlers.copy()
+
+    with pytest.raises(ValueError, match="Log path must be a regular file"):
+        setup_logging(LogConfig(file_path=str(tmp_path)))
+
+    assert logging.getLogger().handlers == original_handlers
+
+
+def test_validate_log_path_accepts_creatable_symlink_target_without_writing(tmp_path):
+    destination = tmp_path / "pending.log"
+    alias = tmp_path / "alias.log"
+    alias.symlink_to(destination)
+
+    assert validate_log_path(str(alias)) == alias
+    assert alias.is_symlink()
+    assert not destination.exists()

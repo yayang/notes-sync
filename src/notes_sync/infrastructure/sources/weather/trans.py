@@ -35,8 +35,8 @@ class OpenMeteoTransformer(WeatherSourceTransformer):
                 continue
 
             # Extract Air Quality Data
-            aqi_val = 0
-            pm25_val = 0
+            aqi_val = None
+            pm25_val = None
             hourly = entry.get("air_quality", {}).get("hourly", {})
             if hourly:
                 if "us_aqi" in hourly:
@@ -53,15 +53,19 @@ class OpenMeteoTransformer(WeatherSourceTransformer):
             status = get_weather_status(int(wmo_code))
 
             # Logic 1: Sunny -> Hazy if AQI is high
-            if status == WeatherStatus.SUNNY and aqi_val >= SUNNY_HAZY_THRESHOLD:
+            if (
+                status == WeatherStatus.SUNNY
+                and aqi_val is not None
+                and aqi_val >= SUNNY_HAZY_THRESHOLD
+            ):
                 status = WeatherStatus.HAZY
 
             # Logic 2: Extreme Check
             is_extreme = False
             # Check thresholds
-            if aqi_val >= EXTREME_CONFIG["aqi_threshold"]:
+            if aqi_val is not None and aqi_val >= EXTREME_CONFIG["aqi_threshold"]:
                 is_extreme = True
-            elif pm25_val >= EXTREME_CONFIG.get("pm2.5_threshold", 999):
+            elif pm25_val is not None and pm25_val >= EXTREME_CONFIG["pm2.5_threshold"]:
                 is_extreme = True
             elif temp_high >= EXTREME_CONFIG["temp_high_threshold"]:
                 is_extreme = True

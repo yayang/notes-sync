@@ -1,10 +1,12 @@
 from datetime import date
+import re
 from typing import Any
 
 import yaml
 
 from notes_sync.core.protocols import DiarySinkTransformer
 from notes_sync.infrastructure.sink.formatting import format_time_range
+from notes_sync.infrastructure.sink.obsidian.document import GENERATED_END, GENERATED_START, ObsidianMarkup
 from notes_sync.infrastructure.sink.obsidian.mapping import (
     DiaryKey,
     SectionKey,
@@ -25,10 +27,16 @@ class ObsidianDiaryTrans(DiarySinkTransformer[str]):
         yaml_section = self.__build_yaml(diary, sync_decision)
         header = self.__build_header(diary.date.date())
         statistics = self.__build_statistics(diary)
-        time_entries = self.__build_time_entries(diary)
+        legacy_rows = tuple(
+            f"- {format_time_range(entry)}: {entry.content or entry.sub_category or 'N/A'}"
+            for entry in diary.time_entries
+        )
+        time_entries = self.__build_time_entries(legacy_rows)
 
-        return (
-            f"{yaml_section}\n{header}\n\n{UserSection}\n{statistics}\n{time_entries}"
+        return ObsidianMarkup(
+            f"{yaml_section}\n{header}\n\n{UserSection}\n"
+            f"{GENERATED_START}\n{statistics}\n{time_entries}\n{GENERATED_END}\n",
+            legacy_rows,
         )
 
     def __build_yaml(self, diary: Diary, sync_decision: SyncDecision) -> str:
@@ -96,18 +104,19 @@ class ObsidianDiaryTrans(DiarySinkTransformer[str]):
 
     def __build_statistics(self, diary: Diary) -> str:
         """Build STATISTICS section."""
-        summary = diary.report.summary or ""
+        summary = self._escape_markup(diary.report.summary or "")
+        # A multiline project name must stay inside the generated summary.
+        summary = re.sub(r"(?m)^( {0,3})(?=#|`{3}|~{3})", r"\1\\", summary)
         return f"{SectionKey.STATISTICS}\n{summary}"
 
-    def __build_time_entries(self, diary: Diary) -> str:
+    def __build_time_entries(self, legacy_rows: tuple[str, ...]) -> str:
         """Build TIME_ENTRIES section."""
-        lines = []
-        for entry in diary.time_entries:
-            content = entry.content or entry.sub_category or "N/A"
-            lines.append(f"- {format_time_range(entry)}: {content}")
-
-        entries_str = "\n".join(lines) if lines else ""
+        entries_str = "\n".join(" ".join(self._escape_markup(row).splitlines()) for row in legacy_rows)
         return f"{SectionKey.TIME_ENTRIES}\n{entries_str}"
+
+    @staticmethod
+    def _escape_markup(text: str) -> str:
+        return text.replace("<", "&lt;").replace("%%", "&#37;&#37;")
 
     def __build_header(self, diary_date: date) -> str:
         """Build header with date and Chinese weekday."""

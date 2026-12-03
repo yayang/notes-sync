@@ -2,6 +2,7 @@ from datetime import date
 from typing import Any
 
 from notes_sync.core.protocols import DiarySyncContextTransformer
+from notes_sync.core.write_policy import is_archived
 from notes_sync.infrastructure.sink.obsidian.document import has_time_entries, parse_document
 from notes_sync.infrastructure.sink.obsidian.mapping import DiaryKey
 from notes_sync.models.models import DiarySyncContext
@@ -23,13 +24,15 @@ class ObsidianSyncContextTrans(DiarySyncContextTransformer):
             content = entry.get("content")
             try:
                 metadata, body = parse_document(content) if file_path else ({}, "")
+                status = metadata.get(DiaryKey.STATUS)
+                has_entries = not is_archived(status) and has_time_entries(body)
             except (ValueError, TypeError) as error:
                 result[cur_date] = DiarySyncContext(remote_id=file_path, error=str(error))
                 continue
             result[cur_date] = DiarySyncContext(
                 remote_id=file_path,
-                status=metadata.get(DiaryKey.STATUS),
+                status=status,
                 steps=metadata.get(DiaryKey.STEPS),
-                has_time_entries=has_time_entries(body),
+                has_time_entries=has_entries,
             )
         return result
