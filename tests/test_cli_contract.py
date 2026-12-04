@@ -39,33 +39,17 @@ def install_services(monkeypatch, *, weather_readings=None, incomplete_report=Fa
         toggl_tokens.append(kwargs["headers"]["Authorization"])
         response = requests.Response()
         response.status_code = 200
-        response.headers['Date'] = format_datetime(datetime.now(timezone.utc), usegmt=True)
-        if url.endswith('/me'):
-            data = {'id': 1, 'timezone': 'UTC'}
-        elif url.endswith('/workspaces'):
-            data = [{'id': 1}]
-        elif url.endswith('/time_entries'):
-            data = []
-        else:
+        if not url.endswith('/time_entries'):
             raise AssertionError(url)
-        response._content = json.dumps(data).encode()
-        return response
-
-    def reports(url, **kwargs):
-        toggl_tokens.append(kwargs['headers']['Authorization'])
-        response = requests.Response()
-        response.status_code = 200
         start = datetime.combine(day, datetime.min.time()).astimezone() + timedelta(hours=8)
-        intervals = [{
+        data = [{
             "id": 1, "start": start.isoformat(),
-            "stop": (start + timedelta(hours=1)).isoformat(), "seconds": 3600,
+            "stop": (start + timedelta(hours=1)).isoformat(), "duration": 3600,
+            "description": "work", "tags": None,
         }]
         if incomplete_report:
-            intervals.append({"id": 2, "start": start.isoformat()})
-        response._content = json.dumps([{
-            'user_id': 1, 'description': 'work', 'tags': None,
-            'time_entries': intervals,
-        }]).encode()
+            data.append({"id": 2, "start": start.isoformat()})
+        response._content = json.dumps(data).encode()
         return response
 
     def weather(url, *, params, **kwargs):
@@ -80,7 +64,6 @@ def install_services(monkeypatch, *, weather_readings=None, incomplete_report=Fa
         return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(requests, "get", toggl)
-    monkeypatch.setattr(requests, "post", reports)
     monkeypatch.setattr(httpx, "Client", lambda: real_client(transport=httpx.MockTransport(query)))
     monkeypatch.setattr(httpx, "get", weather)
     return writes, toggl_tokens
@@ -109,7 +92,7 @@ def test_cli_uses_merged_settings_and_blocks_dry_run_writes(monkeypatch, tmp_pat
         assert json.loads(request.content)["parent"]["database_id"] == "jsondb"
     if command == "run":
         from base64 import b64encode
-        assert len(toggl_tokens) == 4
+        assert len(toggl_tokens) == 1
         assert set(toggl_tokens) == {"Basic " + b64encode(b"json-toggl:api_token").decode()}
 
 
@@ -496,29 +479,14 @@ def test_cli_skip_paths_record_notion_step_floor_and_keep_dry_run_readonly(
     def toggl_get(url, **kwargs):
         response = requests.Response()
         response.status_code = 200
-        response.headers["Date"] = format_datetime(datetime.now(timezone.utc), usegmt=True)
-        if url.endswith("/me"):
-            data = {"id": 1, "timezone": "UTC"}
-        elif url.endswith("/workspaces"):
-            data = [{"id": 1}]
-        else:
-            data = []
-        response._content = json.dumps(data).encode()
-        return response
-
-    def toggl_post(url, **kwargs):
-        response = requests.Response()
-        response.status_code = 200
         if state["toggl_empty"]:
             data = []
         else:
             start = datetime.combine(day, datetime.min.time()).astimezone() + timedelta(hours=8)
             data = [{
-                "user_id": 1, "description": "work", "tags": None,
-                "time_entries": [{
-                    "id": 1, "start": start.isoformat(),
-                    "stop": (start + timedelta(hours=1)).isoformat(), "seconds": 3600,
-                }],
+                "id": 1, "start": start.isoformat(),
+                "stop": (start + timedelta(hours=1)).isoformat(), "duration": 3600,
+                "description": "work", "tags": None,
             }]
         response._content = json.dumps(data).encode()
         return response
@@ -535,7 +503,6 @@ def test_cli_skip_paths_record_notion_step_floor_and_keep_dry_run_readonly(
 
     monkeypatch.setattr(httpx, "Client", lambda: real_client(transport=httpx.MockTransport(notion_handler)))
     monkeypatch.setattr(requests, "get", toggl_get)
-    monkeypatch.setattr(requests, "post", toggl_post)
     monkeypatch.setattr(httpx, "get", weather_get)
 
     vault = tmp_path / "vault"

@@ -1,5 +1,4 @@
 import logging
-from datetime import date
 
 from notes_sync.config.settings import GlobalSettings, get_settings
 from notes_sync.core.protocols import (
@@ -75,7 +74,11 @@ def _create_toggl_source(settings: GlobalSettings) -> SourceProvider:
     if s.USE_MOCK_SOURCE:
         source = TogglMockSource(retry=s.retry)
     else:
-        source = TogglSource(api_token=s.TOGGL_API_TOKEN, cache_dir=None if s.DRY_RUN else s.CACHE_DIR, retry=s.retry, history_start=date.fromisoformat(s.EARLIEST_SYNC_DATE))
+        source = TogglSource(
+            api_token=s.TOGGL_API_TOKEN,
+            cache_dir=None if s.DRY_RUN else s.CACHE_DIR,
+            retry=s.retry,
+        )
     return SourceProvider(source, TogglSourceTransformer())
 
 

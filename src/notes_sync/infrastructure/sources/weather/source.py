@@ -4,6 +4,7 @@ from typing import Any, ClassVar
 
 import httpx
 from notes_sync.config.settings import RetryConfig
+from notes_sync.core.decorators import retry_on_exception
 from notes_sync.core.protocols import DiarySource
 
 logger = logging.getLogger(__name__)
@@ -35,14 +36,23 @@ class OpenMeteoSource(DiarySource):
         results = []
         current = start_date
         while current <= end_date:
-            data = self._fetch_single_day(current)
-            if data:
-                data["date"] = current.isoformat()
-                results.append(data)
+            try:
+                data = self._fetch_single_day(current)
+            except Exception as error:
+                logger.warning(
+                    "[OpenMeteoSource] Failed to fetch weather for %s, skipping: %s",
+                    current,
+                    error,
+                )
+            else:
+                if data:
+                    data["date"] = current.isoformat()
+                    results.append(data)
             current += timedelta(days=1)
 
         return results
 
+    @retry_on_exception
     def _fetch_single_day(self, day: date) -> dict | None:
         if day < date.today():
             url = self.ARCHIVE_URL

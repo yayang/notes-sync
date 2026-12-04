@@ -1,13 +1,12 @@
 import datetime
+import hashlib
 import logging
 import os
 from base64 import b64encode
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import requests
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -15,12 +14,12 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from notes_sync.config.settings import RetryConfig
 from notes_sync.core.locking import filesystem_lock_path, target_lock
 from notes_sync.core.protocols import DiarySource
-from notes_sync.infrastructure.sources.toggl.reports import TogglReportsReader
 from notes_sync.infrastructure.sources.toggl.source_trans import entry_bounds
 
 logger = logging.getLogger(__name__)
 
-_METADATA_TTL_SECONDS = 60 * 60
+_METADATA_TTL_SECONDS = 24 * 60 * 60
+_DEFAULT_CROSS_DAY_BUFFER_DAYS = 2
 
 
 class _Project(BaseModel):
@@ -33,8 +32,7 @@ class _Project(BaseModel):
 class _Metadata(BaseModel):
     model_config = ConfigDict(strict=True, hide_input_in_errors=True)
 
-    user_id: int
-    workspace_ids: list[int]
+    account_fingerprint: str
     fetched_at: int
     projects: dict[str, _Project]
     clients: dict[str, str]
@@ -51,17 +49,16 @@ class TogglSource(DiarySource):
         cache_dir: Path | None = None,
         *,
         retry: RetryConfig | None = None,
-        max_pages: int = 20,
-        history_start: datetime.date | None = None,
+        cross_day_buffer_days: int = _DEFAULT_CROSS_DAY_BUFFER_DAYS,
     ):
-        """Initializes the TogglBot with API token and headers."""
+        """Initialize Toggl Track v9 source with API token and optional metadata cache."""
         super().__init__(retry=retry)
+        if cross_day_buffer_days < 0:
+            raise ValueError("cross_day_buffer_days must not be negative")
         self.api_token = api_token
-        if max_pages < 1:
-            raise ValueError("max_pages must be positive")
-        self.max_pages = max_pages
-        self.history_start = history_start
+        self.cross_day_buffer_days = cross_day_buffer_days
         self.cache_path = cache_dir / "toggl_metadata.json" if cache_dir else None
+        self._account_fingerprint = hashlib.sha256(api_token.encode("utf-8")).hexdigest()
 
         # Toggl requires "api_token:api_token" base64 encoded for Basic Auth
         auth_str = f"{self.api_token}:api_token"
@@ -74,125 +71,82 @@ class TogglSource(DiarySource):
     def _do_fetch(
         self, start_date: datetime.date, end_date: datetime.date
     ) -> list[Any]:
-        """Fetches time entries from Toggl Track API for the given range."""
+        """Fetch time entries from Toggl Track API v9 for the given local date range."""
+        if end_date < start_date:
+            raise ValueError("end_date must not be before start_date")
         try:
-            history_start = self.history_start or start_date
-            entries, watermark, user_id, workspace_ids = self._fetch_report_history(
-                history_start, end_date
+            start_iso, end_iso = self._utc_query_range(start_date, end_date)
+            entries = self._get(
+                "https://api.track.toggl.com/api/v9/me/time_entries",
+                params={"start_date": start_iso, "end_date": end_iso},
             )
+            if not isinstance(entries, list):
+                raise ValueError("Invalid Toggl time entries response")
+
             window_start = datetime.datetime.combine(
                 start_date, datetime.time.min
             ).astimezone()
             window_end = datetime.datetime.combine(
                 end_date + datetime.timedelta(days=1), datetime.time.min
             ).astimezone()
-            history_boundary = datetime.datetime.combine(
-                history_start, datetime.time.min
-            ).astimezone()
+
             selected = []
             for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("Invalid Toggl time entry row")
                 start, stop = entry_bounds(entry)
                 if (
-                    stop is None or stop == start or stop <= window_start or start >= window_end
+                    stop is None
+                    or stop == start
+                    or stop <= window_start
+                    or start >= window_end
                 ):
                     continue
-                if start < history_boundary:
-                    if stop > history_boundary:
-                        raise ValueError("Toggl entry crosses the confirmed history start; correct EARLIEST_SYNC_DATE")
-                    continue
                 selected.append(entry)
-            hydrated = self._hydrate_entries(selected, user_id, workspace_ids)
-            self._assert_history_unchanged(watermark)
-            return hydrated
+            return self._hydrate_entries(selected)
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to fetch Toggl data: {e}")
             raise
 
-    def _get(self, url: str, **kwargs):
+    def _utc_query_range(
+        self, start_date: datetime.date, end_date: datetime.date
+    ) -> tuple[str, str]:
+        """Convert local date window (with cross-day lookback buffer) to UTC ISO strings."""
+        fetch_start = start_date - datetime.timedelta(days=self.cross_day_buffer_days)
+        start_local = datetime.datetime.combine(
+            fetch_start, datetime.time.min
+        ).astimezone()
+        end_local = datetime.datetime.combine(
+            end_date + datetime.timedelta(days=1), datetime.time.min
+        ).astimezone()
+        return (
+            start_local.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            end_local.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+
+    def _get(self, url: str, **kwargs: Any) -> Any:
         response = requests.get(url, headers=self.headers, timeout=(5, 30), **kwargs)
         response.raise_for_status()
         return response.json()
 
-    def _fetch_report_history(
-        self, history_start: datetime.date, end_date: datetime.date
-    ) -> tuple[list[dict[str, Any]], int, int, list[int]]:
-        """Read every workspace within the explicitly confirmed history boundary."""
-        me, watermark = self._get_profile()
-        if not isinstance(me, dict) or type(me.get("id")) is not int:
-            raise ValueError("Toggl account identity is unavailable")
-        profile_timezone = ZoneInfo(me.get("timezone") or "UTC")
-        workspaces = self._get("https://api.track.toggl.com/api/v9/me/workspaces")
-        if not isinstance(workspaces, list):
-            raise ValueError("Invalid Toggl workspace list")
-        workspace_ids = []
-        for workspace in workspaces:
-            if not isinstance(workspace, dict) or type(workspace.get("id")) is not int:
-                raise ValueError("Toggl workspace identity is unavailable")
-            workspace_ids.append(workspace["id"])
-        first_instant = datetime.datetime.combine(history_start, datetime.time.min).astimezone()
-        last_instant = datetime.datetime.combine(
-            end_date + datetime.timedelta(days=1), datetime.time.min
-        ).astimezone() - datetime.timedelta(microseconds=1)
-        # Reports dates are in the entry creator's profile timezone, not the host's.
-        report_start = first_instant.astimezone(profile_timezone).date() - datetime.timedelta(days=1)
-        report_end = last_instant.astimezone(profile_timezone).date() + datetime.timedelta(days=1)
-        workspace_ids = sorted(set(workspace_ids))
-        entries = TogglReportsReader(self.headers, self.max_pages).fetch(
-            me["id"], workspace_ids, report_start, report_end
-        )
-        return entries, watermark, me["id"], workspace_ids
-
-    def _get_profile(self) -> tuple[dict[str, Any], int]:
-        """Anchor change detection to the server's clock before reading pages."""
-        response = requests.get(
-            "https://api.track.toggl.com/api/v9/me",
-            headers=self.headers, timeout=(5, 30),
-        )
-        response.raise_for_status()
-        try:
-            server_time = parsedate_to_datetime(response.headers.get("Date", ""))
-            if server_time.tzinfo is None:
-                raise ValueError("HTTP Date has no timezone")
-            watermark = int(server_time.astimezone(datetime.timezone.utc).timestamp()) - 1
-            if watermark < 0:
-                raise ValueError("HTTP Date is before the supported epoch")
-        except (TypeError, ValueError, OverflowError) as error:
-            raise ValueError("Toggl profile response requires a valid HTTP Date") from error
-        profile = response.json()
-        if not isinstance(profile, dict):
-            raise ValueError("Toggl account identity is unavailable")
-        return profile, watermark
-
-    def _assert_history_unchanged(self, watermark: int) -> None:
-        """Recent modifications (including deletes) invalidate a paginated snapshot."""
-        changes = self._get(
-            "https://api.track.toggl.com/api/v9/me/time_entries", params={"since": watermark}
-        )
-        if not isinstance(changes, list):
-            raise ValueError("Invalid Toggl change-check response")
-        if changes:
-            raise ValueError("Toggl history changed during this scan; retry the sync")
-
-    def _hydrate_entries(
-        self, entries: list[dict[str, Any]], user_id: int, workspace_ids: list[int]
-    ) -> list[dict[str, Any]]:
+    def _hydrate_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not any(entry.get("project_id") for entry in entries):
             return entries
         if self.cache_path is None:
-            metadata = self._fetch_metadata(user_id, workspace_ids)
+            metadata = self._fetch_metadata()
             return [self._hydrate_entry(entry, metadata) for entry in entries]
 
         # Other invocations may share this cache even if their diaries differ.
         path = self.cache_path.parent.resolve() / self.cache_path.name
         with target_lock(f"toggl-metadata:{filesystem_lock_path(path)}"):
-            cached = self._load_cache(path, user_id, workspace_ids)
+            cached = self._load_cache(path)
             if cached is not None:
                 try:
                     return [self._hydrate_entry(entry, cached) for entry in entries]
                 except _MissingMetadata:
                     logger.info("Refreshing Toggl metadata for a newly referenced project or client")
 
-            metadata = self._fetch_metadata(user_id, workspace_ids)
+            metadata = self._fetch_metadata()
             hydrated = [self._hydrate_entry(entry, metadata) for entry in entries]
             self._save_cache(path, metadata)
             return hydrated
@@ -217,13 +171,12 @@ class TogglSource(DiarySource):
             item["client_name"] = client_name
         return item
 
-    def _fetch_metadata(self, user_id: int, workspace_ids: list[int]) -> _Metadata:
+    def _fetch_metadata(self) -> _Metadata:
         fetched_at = int(time())
         clients = self._read_metadata("clients")
         projects = self._read_metadata("projects", params={"include_archived": "true"})
         return _Metadata(
-            user_id=user_id,
-            workspace_ids=workspace_ids,
+            account_fingerprint=self._account_fingerprint,
             fetched_at=fetched_at,
             clients={key: row["name"] for key, row in clients.items()},
             projects={
@@ -251,20 +204,18 @@ class TogglSource(DiarySource):
             result[str(identity)] = row
         return result
 
-    @staticmethod
-    def _load_cache(path: Path, user_id: int, workspace_ids: list[int]) -> _Metadata | None:
+    def _load_cache(self, path: Path) -> _Metadata | None:
         try:
             cached = _Metadata.model_validate_json(path.read_bytes())
         except (FileNotFoundError, ValidationError):
-            # Legacy snapshots have no account, workspace set, or freshness.
+            # Legacy snapshots have no account scope or freshness.
             return None
         except OSError as error:
             logger.warning("Failed to read Toggl metadata cache: %s", error)
             return None
         age = int(time()) - cached.fetched_at
         if (
-            cached.user_id == user_id
-            and cached.workspace_ids == workspace_ids
+            cached.account_fingerprint == self._account_fingerprint
             and 0 <= age < _METADATA_TTL_SECONDS
         ):
             return cached

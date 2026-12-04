@@ -18,20 +18,27 @@ from notes_sync.models.models import DiarySyncContext
 from notes_sync.models.schema import SinkName, SyncAction
 
 
-@pytest.mark.parametrize("fail_on_reports", [False, True])
-def test_toggl_rate_limit_aborts_before_writing(monkeypatch, fail_on_reports):
-    response = requests.Response()
-    response.status_code = 402
-    empty = Mock()
+@pytest.mark.parametrize("fail_on_metadata", [False, True])
+def test_toggl_rate_limit_aborts_before_writing(monkeypatch, fail_on_metadata):
+    failure = requests.Response()
+    failure.status_code = 402
+    today_start = datetime.combine(date.today(), datetime.min.time()).astimezone() + timedelta(hours=8)
+
     def read(url, **kwargs):
-        if not fail_on_reports:
-            return response
-        successful = Mock()
-        successful.headers = {'Date': format_datetime(datetime.now(timezone.utc), usegmt=True)}
-        successful.json.return_value = {'id': 1, 'timezone': 'UTC'} if url.endswith('/me') else [{'id': 1}]
-        return successful
+        if not fail_on_metadata:
+            return failure
+        if url.endswith("/me/time_entries"):
+            ok = requests.Response()
+            ok.status_code = 200
+            ok._content = (
+                f'[{{"id": 1, "start": "{today_start.isoformat()}", '
+                f'"stop": "{(today_start + timedelta(hours=1)).isoformat()}", '
+                f'"duration": 3600, "project_id": 101}}]'
+            ).encode()
+            return ok
+        return failure
+
     monkeypatch.setattr(requests, "get", read)
-    monkeypatch.setattr(requests, "post", Mock(return_value=response))
     monkeypatch.setattr(
         "notes_sync.core.diary_workflow.get_settings",
         lambda: SimpleNamespace(EARLIEST_SYNC_DATE=date.today().isoformat()),

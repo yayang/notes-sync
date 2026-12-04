@@ -88,7 +88,7 @@ TOGGL_RATE_LIMIT_PER_HOUR = 30
 
 ## 数据保护与恢复
 
-`EARLIEST_SYNC_DATE` 是已确认的 Toggl 来源历史起点, 同时约束 `run` 和 `create-diary` 的最早写入日期。历史起点前不应存在延伸到此后的记录。读取限制和失败行为见[当前架构](ARCHITECTURE.md#当前同步流程)。
+`EARLIEST_SYNC_DATE` 约束 `run` 和 `create-diary` 的最早写入日期。Toggl 日常同步使用 Track API v9 (`/api/v9/me/time_entries`) 按窗口加 2 天跨日缓冲单次读取, 读取限制和失败行为见[当前架构](ARCHITECTURE.md#当前同步流程)。
 
 `DRY_RUN=true` 预览两条 CLI 命令, 允许查询和运行日志, 不写目标或业务缓存。两个补步脚本默认预览, `--apply` 也不解除归档和步数保护。
 
